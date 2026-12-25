@@ -174,6 +174,12 @@ impl Contest {
         if self == Contest::Ttc { (t / 900.0) as i64 } else { 0 }
     }
 
+    /// Minutes since the start, where that is known: TTC, 1930 UTC.
+    pub fn minutes(self, t: f64) -> Option<f64> {
+        let m = (t.rem_euclid(86400.0) - 19.5 * 3600.0) / 60.0;
+        (self == Contest::Ttc && (0.0..=70.0).contains(&m)).then_some(m)
+    }
+
     /// Whether multipliers count again on every band.
     pub fn mults_per_band(self) -> bool {
         self != Contest::Ttc

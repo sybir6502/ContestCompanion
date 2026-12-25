@@ -42,6 +42,10 @@ heard us is assumed, everything else comes from the recording.
 `contest-companion drill` tries the replies to `AGN`, `NR?`, `SQ5?` and the like
 on a made-up station, read through a decoder that errs as often as the real one.
 
+Serial numbers are checked against those the station sent before: after 046 comes
+047 or a little more. A number that is not certain is asked for again. The list of
+stations shows the number to expect as `~47`.
+
 Most contests put anybody who uses a skimmer in the assisted (unlimited)
 category, and CQ WW and 9A DX require that a human starts every change of
 frequency, every call and every log entry.

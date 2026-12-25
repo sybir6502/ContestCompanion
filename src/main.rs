@@ -11,6 +11,7 @@ mod qso;
 mod rank;
 mod report;
 mod rules;
+mod serial;
 mod sim;
 
 use anyhow::{Context, Result};
@@ -60,6 +61,9 @@ enum Cmd {
         /// Try real answers of stations from this file ("MYCALL HISCALL words..." per line)
         #[arg(long, value_name = "PATH")]
         replay: Option<PathBuf>,
+        /// Take serial numbers as they are read, without a forecast (for comparison)
+        #[arg(long)]
+        plain: bool,
         /// Show this many of the wrong answers
         #[arg(long, default_value_t = 0)]
         show: usize,
@@ -172,7 +176,7 @@ fn live(addr: &str, su: &report::Setup) -> Result<()> {
                         let st = copy.stations(e.t());
                         let mut out = std::io::stdout().lock();
                         writeln!(out, "--- {} UTC, {} stations running", log::utc_hms(e.t()), st.len())?;
-                        report::table(&rank::rank(&st, &log, &su.cty, &o, e.t()), &mut out)?;
+                        report::table(&rank::rank(&st, &log, &su.cty, &o, e.t()), &copy, e.t(), &mut out)?;
                     }
                 }
                 eprintln!("{addr}: connection lost, trying again");
@@ -192,7 +196,7 @@ fn main() -> Result<()> {
             Ok(out.flush()?)
         }
         Cmd::Drill { replay: Some(f), show, common, .. } => drill::replay(&common.setup()?, &f, show, &mut std::io::stdout().lock()),
-        Cmd::Drill { contacts, any_call, show, common, .. } => drill::drill(&common.setup()?, contacts, any_call, show, &mut std::io::stdout().lock()),
+        Cmd::Drill { contacts, any_call, plain, show, common, .. } => drill::drill(&common.setup()?, contacts, any_call, plain, show, &mut std::io::stdout().lock()),
         Cmd::Simulate(a) => {
             let p = sim::Plan { tries: a.tries, pause: a.pause, quiet: a.quiet, wait: a.wait, runs: a.runs, log: a.log, stations: a.stations };
             sim::simulate(feed::file(&a.file)?, &a.rbn, &a.common.setup()?, &p, &mut std::io::stdout().lock())

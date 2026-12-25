@@ -122,14 +122,40 @@ zmierzone na nagraniu: cały znak odczytany w 84% (ponad 25 dB), 66% (12–25 dB
 \* bez `QSOB4`. Podpowiedzi są brane tak, jak są; operator często poprawi.
 Dla losowych znaków (`--any-call`) i CQ WW prawie to samo.
 
-* **Numery kolejne (TTC) są słabym punktem:** zły numer w logu 7% (mocne), 14%
-  (średnie), 27% (słabe). Strefę można sprawdzić z krajem, numeru nie ma z czym.
 * **Prawdziwe odpowiedzi z nagrania** (`tools/answers.py`, `drill --replay`, 506):
   raport lub prośba o numer: pewnie 36%, jako podpowiedź 56%; cisza lub samo
   wołanie 8%, w większości stacja naprawdę odpowiadała komuś innemu. Tyle podpowiedzi
   jest głównie stąd, że przy wycinaniu nie wiadomo, czyj był znak: wołającego
   czy powtórzony przez stację. To zatem dolna granica.
 * Symulator nie mierzy czasu reakcji.
+
+## Numery kolejne (`serial.rs`)
+
+Każdy możliwy numer stacji dostaje prawdopodobieństwo: z numerów podsłuchanych
+wcześniej (po 046 jest 047 lub trochę więcej, tempo 0,2–3,2 łączności/min), z czasu
+od startu (TTC) i z tego, jak dobrze kod Morse'a tego numeru pasuje do odczytu.
+Poniżej 90% pewności program prosi o powtórkę, najwyżej dwa razy; potem wpisuje
+najbardziej prawdopodobny z oznaczeniem `doubtful`. Bez odczytu nie wpisuje nic.
+Tabela w `live` pokazuje przewidywany numer jako `exch ~47`.
+
+`drill --contest ttc`, SQ5TK, po 2500 łączności; `--plain` = bez przewidywania:
+
+| odbiór | zły numer w logu, `--plain` | z przewidywaniem | w tym oznaczony | prośby na łączność |
+|---|---|---|---|---|
+| mocna stacja | 9,6% | 0,7% | 0,1% | 0,04 |
+| średnia | 17,6% | 2,5% | 0,6% | 0,10 |
+| słaba | 36,7% | 7,7% | 3,5% | 0,22 |
+
+* Kolumny z błędami to udział w zapisanych numerach, „oznaczony” w łącznościach.
+* Dawniej podawane 7/14/27% zmierzono łatwiejszym symulatorem.
+* **Założone:** tempo stacji, 70% stacji podsłuchanych wcześniej, co drugi numer
+  usłyszany, 5% numerów przypisanych złej stacji, sposób skracania cyfr.
+* **Zmierzone:** 2484 strefy z nagrania 9A DX. Cyfry są czytane gorzej niż znaki
+  (28 jako `2N`, `2O`, `08`), czasem ginie cała cyfra; symulator i model mają teraz
+  tę samą częstość błędów. Odczyty, którym model daje średnio 99%, są dobre w 94%;
+  część reszty to numer przypisany złej stacji, przy podsłuchu liczone jako 6%.
+* Symulator i model mają podobne założenia, więc wynik jest raczej zbyt dobry.
+  Na prawdziwych numerach sprawdzi to dopiero TTC.
 
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 `cale64.cs16` to całe nagranie zawężone do 64 kHz, `calosc2.jsonl` słowa z niego,
@@ -141,8 +167,7 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
    zna tam stacji.
 2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach): sprawdzian odczytu
    numerów kolejnych; wzorcem są jawne logi ze spcwc.pl.
-3. **Pewność numerów kolejnych:** przewidywać z podsłuchanych (046, więc zaraz
-   047+), a gdy numer nie pasuje albo dekoder jest niepewny, prosić o powtórkę.
+3. Próg pewności numeru (90%) i założenia z `serial.rs` dopasować po TTC.
 4. **Podłączyć `qso.rs` do `live`:** podpowiedź na ekranie, operator wysyła klawiszem.
 5. **Opóźnienie:** odpowiedź trzeba nadać w ok. 1 s, słowa przychodzą po 1,5 s.
 6. Wpisywanie łączności i zapis logu (Cabrillo jest, nazwa zawodów 9A

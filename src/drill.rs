@@ -7,6 +7,7 @@ use crate::calls::scp_all;
 use crate::qso::{Qso, Say, State};
 use crate::report::Setup;
 use crate::rules::{Contest, Field};
+use crate::serial::{Forecast, LOST, MORSE};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -32,30 +33,24 @@ impl Rng {
     }
 }
 
-const MORSE: &[(char, &str)] = &[
-    ('A', ".-"), ('B', "-..."), ('C', "-.-."), ('D', "-.."), ('E', "."), ('F', "..-."), ('G', "--."), ('H', "...."),
-    ('I', ".."), ('J', ".---"), ('K', "-.-"), ('L', ".-.."), ('M', "--"), ('N', "-."), ('O', "---"), ('P', ".--."),
-    ('Q', "--.-"), ('R', ".-."), ('S', "..."), ('T', "-"), ('U', "..-"), ('V', "...-"), ('W', ".--"), ('X', "-..-"),
-    ('Y', "-.--"), ('Z', "--.."), ('0', "-----"), ('1', ".----"), ('2', "..---"), ('3', "...--"), ('4', "....-"),
-    ('5', "....."), ('6', "-...."), ('7', "--..."), ('8', "---.."), ('9', "----."), ('?', "..--.."),
-];
-
 /// Reception as measured on the recording: how often a call in the middle of
 /// a contact was read whole, cut in two, or wrong.
 #[derive(Clone, Copy)]
 struct Ear {
     name: &'static str,
-    /// Per character, per word, and stray characters per word.
+    /// Per character of calls and other words, per digit of a number, per
+    /// word, and stray characters per word.
     wrong: f64,
+    digit: f64,
     cut: f64,
     stray: f64,
 }
 
 const EARS: [Ear; 4] = [
-    Ear { name: "perfect", wrong: 0.0, cut: 0.0, stray: 0.0 },
-    Ear { name: "strong (over 25 dB)", wrong: 0.022, cut: 0.05, stray: 0.05 },
-    Ear { name: "medium (12-25 dB)", wrong: 0.065, cut: 0.07, stray: 0.12 },
-    Ear { name: "weak", wrong: 0.21, cut: 0.08, stray: 0.3 },
+    Ear { name: "perfect", wrong: 0.0, digit: 0.0, cut: 0.0, stray: 0.0 },
+    Ear { name: "strong (over 25 dB)", wrong: 0.022, digit: 0.03, cut: 0.05, stray: 0.05 },
+    Ear { name: "medium (12-25 dB)", wrong: 0.065, digit: 0.10, cut: 0.07, stray: 0.12 },
+    Ear { name: "weak", wrong: 0.21, digit: 0.25, cut: 0.08, stray: 0.3 },
 ];
 
 impl Ear {
@@ -63,9 +58,14 @@ impl Ear {
         let mut out = Vec::new();
         for w in text.split_whitespace() {
             let mut s = String::new();
+            let number = w != "5NN" && crate::rules::number(w).is_some();
+            let wrong = if number { self.digit } else { self.wrong };
             for c in w.chars() {
+                if number && wrong > 0.0 && r.chance(LOST) {
+                    continue;
+                }
                 match MORSE.iter().find(|m| m.0 == c) {
-                    Some((_, code)) if r.chance(self.wrong) => s += &garble(code, r),
+                    Some((_, code)) if r.chance(wrong) => s += &garble(code, r),
                     _ => s.push(c),
                 }
             }
@@ -136,11 +136,20 @@ struct Station<'a> {
     others: &'a [&'a str],
     /// It has read our call.
     has_us: bool,
+    /// It sends serial numbers: another one in every contact.
+    serial: bool,
 }
 
 const ANSWER: &[Say] = &[Say::Report, Say::CallReport, Say::AskExchange];
 
 impl Station<'_> {
+    /// Its contact with somebody else is over.
+    fn next_number(&mut self) {
+        if self.serial {
+            self.exch = format!("{:03}", self.exch.parse::<u32>().unwrap_or(0) + 1);
+        }
+    }
+
     fn answer(&mut self, kind: &'static str, r: &mut Rng) -> Over {
         self.has_us = true;
         let x = sent(&self.exch, r);
@@ -249,16 +258,22 @@ pub fn replay(su: &Setup, file: &std::path::Path, show: usize, out: &mut dyn Wri
     Ok(())
 }
 
-pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut dyn Write) -> Result<()> {
+pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize, out: &mut dyn Write) -> Result<()> {
     let me = su.cty.lookup(&su.mycall).with_context(|| format!("{}: country unknown", su.mycall))?;
     let scp: Vec<&str> = scp_all().into_iter().filter(|c| (4..=6).contains(&c.len()) && !c.contains('/')).collect();
     ensure!(!scp.is_empty(), "the drill needs MASTER.SCP (--scp)");
-    for ear in EARS {
+    let one = |ear: Ear| -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        let out: &mut dyn Write = &mut buf;
         let mut r = Rng(1);
         let mut by: BTreeMap<&'static str, Score> = BTreeMap::new();
         // Contacts by how they ended.
         let mut ends: BTreeMap<&'static str, u32> = BTreeMap::new();
         let (mut overs, mut sends, mut shown) = (0u32, 0u32, 0);
+        let mut asks = 0u32;
+        // Serial numbers logged: right and wrong, without and with others
+        // overheard before.
+        let mut numbers = [[0u32; 2]; 2];
         for k in 0..contacts {
             let mycall = if any_call { r.pick(&scp) } else { &su.mycall };
             // The station: with an exchange that can be known.
@@ -267,7 +282,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
                 let Some(p) = su.cty.lookup(c) else { continue };
                 let Some(f) = su.contest.field(me, p) else { continue };
                 let x = match f {
-                    Field::Serial => (1 + r.below(400)).to_string(),
+                    Field::Serial => String::new(), // below
                     Field::County => r.pick(&["ZG", "DU", "ST", "VZ", "OS", "SB"]).to_string(),
                     Field::State => r.pick(&["MA", "NY", "ON", "FL", "TX"]).to_string(),
                     _ => su.contest.guess(p).unwrap_or_default(),
@@ -285,16 +300,47 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
             others.extend(scp.iter().cycle().skip(start).take(4000).filter(|c| c.ends_with(end)).take(3));
             others.retain(|c| *c != mycall && *c != call);
             let known = (field != Field::Serial && r.chance(0.6)).then(|| exch.clone());
-            let mut s = Station { me: mycall, call, exch: pad(&exch), my_exch: pad(&my_exch), rival: None, others: &others, has_us: false };
+            // A number that fits the time, and those overheard before it.
+            let minutes = 1.0 + 58.0 * r.next();
+            let rate = 0.3 + 2.7 * r.next();
+            let exch = if field == Field::Serial { (1 + (rate * minutes * (0.7 + 0.3 * r.next())) as u32).to_string() } else { exch };
+            let mut forecast = Forecast::new((su.contest == Contest::Ttc).then_some(minutes));
+            let mut overheard = false;
+            if field == Field::Serial && r.chance(0.7) {
+                let mut heard = Vec::new();
+                let (mut ago, mut n) = (0.0, exch.parse::<u32>()?);
+                while n > 1 {
+                    n -= 1;
+                    ago += 15.0 + (60.0 / rate - 15.0) * 2.0 * r.next();
+                    if ago > 300.0 {
+                        break;
+                    }
+                    if r.chance(0.5) {
+                        let x = if r.chance(0.05) { 1 + r.below(100) as u32 } else { n };
+                        let w = ear.hear(&sent(&format!("{x:03}"), &mut r), &mut r);
+                        heard.extend(w.into_iter().find(|w| Field::Serial.parse(w).is_some()).map(|w| (ago, w)));
+                    }
+                }
+                for (i, (ago, w)) in heard.iter().enumerate().rev() {
+                    forecast.hear(&[w], ear.digit, 0.06);
+                    forecast.pass(ago - if i > 0 { heard[i - 1].0 } else { 0.0 });
+                }
+                overheard = !heard.is_empty();
+            }
+            let mut s = Station { me: mycall, call, exch: pad(&exch), my_exch: pad(&my_exch), rival: None, others: &others, has_us: false, serial: field == Field::Serial };
             let zones: Vec<String> = match (field, su.cty.lookup(call)) {
                 (Field::CqZone, Some(p)) => su.cty.zones(p).iter().map(|z| z.0.to_string()).collect(),
                 (Field::ItuZone, Some(p)) => su.cty.zones(p).iter().map(|z| z.1.to_string()).collect(),
                 _ => Vec::new(),
             };
             let mut q = Qso::new(mycall, call, &my_exch, field, known).allow(zones);
+            if field == Field::Serial && !plain {
+                q = q.numbers(forecast, ear.digit);
+            }
             let mut last = Say::Call;
             let mut confirmed = false; // it has us in its log
             let mut lost = 0;
+            let mut report = String::new();
             let mut end = "not finished";
             for _ in 0..12 {
                 let mut o = match last {
@@ -315,6 +361,9 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
                 let heard = ear.hear(&o.text, &mut r);
                 let w: Vec<&str> = heard.iter().map(String::as_str).collect();
                 let before = q.state;
+                if o.text.contains(&s.exch.trim_start_matches('0').replace('9', "N")) || o.kind.starts_with("answers") {
+                    report = format!("{} -> {}", o.text, w.join(" "));
+                }
                 let a = q.over(&w);
                 overs += 1;
                 // Our log closed too early: the next over tells.
@@ -332,6 +381,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
                     shown += 1;
                     writeln!(out, "  {mycall} calls {call}, {before:?}; {}: {:?} read as {:?}: {:?}, {}", o.kind, o.text, w.join(" "), a.say, a.why)?;
                 }
+                asks += (a.say == Say::AskExchange) as u32;
                 if a.sure && a.say != Say::Nothing {
                     sends += 1;
                 }
@@ -344,11 +394,19 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
                 }
                 if confirmed && (q.state == State::Done || o.kind == "goes on without us") {
                     end = match (q.state == State::Done, q.exchange()) {
-                        (true, Some(x)) if x == exch => "logged right",
+                        (true, Some(x)) if x == s.exch.trim_start_matches('0') => "logged right",
+                        (true, Some(_)) if q.doubtful => "logged with a wrong exchange, but marked",
                         (true, Some(_)) => "logged with a wrong exchange",
                         (true, None) => "logged without an exchange",
                         _ => "confirmed, but not noticed",
                     };
+                    if end.starts_with("logged with") && end != "logged with a wrong exchange, but marked" && shown < show {
+                        shown += 1;
+                        writeln!(out, "  {end}: {:?}, sent {}, the last read as {:?}", q.exchange(), s.exch, report)?;
+                    }
+                    if s.serial && end.starts_with("logged") && q.exchange().is_some() {
+                        numbers[overheard as usize][(end != "logged right") as usize] += 1;
+                    }
                     break;
                 }
                 if q.state == State::Done {
@@ -357,6 +415,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
                 }
                 if matches!(o.kind, "answers somebody else" | "two callers, takes the other") {
                     // Its contact goes first, then we call again.
+                    s.next_number();
                     last = Say::Call;
                     s.rival = None;
                 }
@@ -381,13 +440,35 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, show: usize, out: &mut d
         line(out, "ALL", &sum)?;
         let e: Vec<String> = ends.iter().map(|(k, n)| format!("{k} {:.1}%", pc(*n, contacts))).collect();
         writeln!(out, "  Contacts: {}", e.join(", "))?;
-    }
-    Ok(())
+        writeln!(out, "  Asked for its exchange: {:.2} times per contact", asks as f64 / contacts as f64)?;
+        if numbers != [[0; 2]; 2] {
+            let [no, yes] = numbers.map(|[ok, bad]| pc(bad, ok + bad));
+            writeln!(out, "  Wrong numbers in the log: {:.1}%; none overheard before {no:.1}%, some {yes:.1}%", pc(numbers[0][1] + numbers[1][1], numbers.iter().flatten().sum()))?;
+        }
+        Ok(buf)
+    };
+    std::thread::scope(|s| {
+        let one = &one;
+        let runs = EARS.map(|e| s.spawn(move || one(e)));
+        for r in runs {
+            out.write_all(&r.join().expect("drill")?)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn garbles_numbers_as_measured() {
+        let mut r = Rng(7);
+        for (e, want) in EARS.iter().zip([1.0, 0.92, 0.78]) {
+            let got = (0..4000).filter(|_| e.hear("28", &mut r).first().is_some_and(|w| w == "28")).count() as f64 / 4000.0;
+            assert!((got - want).abs() < 0.06, "{}: {got}", e.name);
+        }
+    }
 
     #[test]
     fn garbles_as_much_as_asked() {

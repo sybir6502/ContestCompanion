@@ -112,7 +112,7 @@ pub fn report(events: impl Iterator<Item = Result<Event>>, su: &Setup, readings:
             for r in &got {
                 let g = su.cty.lookup(&r.call).and_then(|p| su.contest.guess(p));
                 let mark = if g.is_some_and(|g| g != r.exch) { "  <-- table differs" } else { "" };
-                writeln!(out, "{} {:9.2} {} {:<10} {} {:.2}{mark}", log::utc_hms(r.t), r.freq_hz / 1e3, if r.runner { "run" } else { "ans" }, r.call, r.exch, r.conf)?;
+                writeln!(out, "{} {:9.2} {} {:<10} {} {:.2} {} {:.0} dB{mark}", log::utc_hms(r.t), r.freq_hz / 1e3, if r.runner { "run" } else { "ans" }, r.call, r.exch, r.conf, r.raw, r.snr_db)?;
             }
         }
         if t - stepped < STEP {
@@ -142,7 +142,7 @@ pub fn report(events: impl Iterator<Item = Result<Event>>, su: &Setup, readings:
             next_list += su.every;
             let d = &dry[0];
             writeln!(out, "--- {} UTC, {} stations running, dry run: {}", log::utc_hms(t), st.len(), d.log.summary())?;
-            table(&rank::rank(&st, &d.log, &su.cty, &o, t), out)?;
+            table(&rank::rank(&st, &d.log, &su.cty, &o, t), &copy, t, out)?;
         }
     }
 
@@ -171,7 +171,7 @@ pub fn report(events: impl Iterator<Item = Result<Event>>, su: &Setup, readings:
 }
 
 /// The best stations to call, one per line.
-pub fn table(list: &[rank::Choice], out: &mut dyn Write) -> Result<()> {
+pub fn table(list: &[rank::Choice], copy: &copy::Copy, now: f64, out: &mut dyn Write) -> Result<()> {
     for c in list.iter().take(8) {
         let s = &c.station;
         writeln!(
@@ -183,7 +183,7 @@ pub fn table(list: &[rank::Choice], out: &mut dyn Write) -> Result<()> {
             c.rate,
             c.points,
             100.0 * c.chance,
-            s.exch.as_deref().unwrap_or("?"),
+            copy.expects(&s.call, now).as_deref().unwrap_or("?"),
             c.new_mults.join(", ")
         )?;
     }

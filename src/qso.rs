@@ -6,6 +6,7 @@
 use crate::calls::{as_callsign, scp_known};
 use crate::copy::{is_report, noise, split_report};
 use crate::rules::Field;
+use crate::serial::Forecast;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Say {
@@ -60,10 +61,19 @@ pub struct Qso {
     allowed: Vec<String>,
     /// Its exchange as overheard before.
     known: Option<String>,
+    /// For serial numbers: what it may send, and the share of characters
+    /// read wrong from it.
+    numbers: Option<(Forecast, f64)>,
     pub got: Option<String>,
+    /// The number to log is only the likeliest one.
+    pub doubtful: bool,
     pub state: State,
     asked: u32,
 }
+
+/// Below this probability a number is asked for again. That takes some 5 s;
+/// a wrong number costs a contact and often a multiplier, 25 to 50 s.
+const SURE: f64 = 0.9;
 
 /// How much of our call is in what was sent.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -102,12 +112,18 @@ fn like_report(t: &str) -> bool {
 
 impl Qso {
     pub fn new(mycall: &str, hiscall: &str, my_exch: &str, field: Field, known: Option<String>) -> Qso {
-        Qso { mycall: mycall.into(), hiscall: hiscall.into(), my_exch: my_exch.into(), field, allowed: Vec::new(), known, got: None, state: State::Called, asked: 0 }
+        Qso { mycall: mycall.into(), hiscall: hiscall.into(), my_exch: my_exch.into(), field, allowed: Vec::new(), known, numbers: None, got: None, doubtful: false, state: State::Called, asked: 0 }
     }
 
     /// Only these can be its exchange.
     pub fn allow(mut self, zones: Vec<String>) -> Qso {
         self.allowed = zones;
+        self
+    }
+
+    /// Check serial numbers against what the station may send now.
+    pub fn numbers(mut self, f: Forecast, err: f64) -> Qso {
+        self.numbers = Some((f, err));
         self
     }
 
@@ -162,7 +178,8 @@ impl Qso {
                 }
             }
             // Another station's call, not ours read badly.
-            if let Some(c) = as_callsign(&toks[i])
+            // Nor a number: T4N, A1N.
+            if let Some(c) = as_callsign(&toks[i]).filter(|_| self.numbers.is_none() || crate::rules::number(&toks[i]).is_none())
                 && c != self.mycall
                 && c != self.hiscall
                 && distance(&c, &self.hiscall) > 1
@@ -214,7 +231,7 @@ impl Qso {
             State::Done | State::Dupe => reply(Say::Nothing, true, "the contact is over"),
             State::Called => self.answered(mine.0, other, report, doubt, question || again, ended),
             State::Asked => {
-                if self.got.is_none() {
+                if report.is_none() && (self.got.is_none() || self.doubtful) {
                     self.take_exchange(&toks, false);
                 }
                 if other.is_some() && mine.0 < Mine::Part {
@@ -281,8 +298,8 @@ impl Qso {
 
     /// It has answered us: report, or ask for what was not read.
     fn report(&mut self, mine: Mine) -> Reply {
-        if self.got.is_none() && self.known.is_none() && self.asked < 2 {
-            return reply(Say::AskExchange, true, "its exchange was not read");
+        if (self.got.is_none() || self.doubtful) && self.known.is_none() && self.asked < 2 {
+            return reply(Say::AskExchange, true, if self.doubtful { "its number is not certain" } else { "its exchange was not read" });
         }
         if mine == Mine::Nearly {
             reply(Say::CallReport, true, "it answers us, our call not quite right")
@@ -291,7 +308,35 @@ impl Qso {
         }
     }
 
+    /// A serial number, as far as these words tell it.
+    fn take_number(&mut self, toks: &[String], for_other: bool) {
+        let Some((f, err)) = &mut self.numbers else { return };
+        let stop = |t: &str| matches!(t, "TU" | "CFM" | "TEST" | "CQ" | "QRZ" | "BK" | "K" | "AGN") || t.contains('?') || (as_callsign(t).is_some() && crate::rules::number(t).is_none()) || t == self.hiscall;
+        let v: Vec<&str> = toks.iter().map(String::as_str).skip_while(|t| matches!(*t, "NR" | "R") || *t == self.mycall).take_while(|t| !stop(t)).take(6).collect();
+        // Something of a number has to be there: none is logged unheard.
+        let heard = v.iter().any(|t| *t != "T" && (!noise(t) || crate::rules::number(t).is_some()));
+        if heard {
+            if self.got.is_some() {
+                // Unless we asked, the number read before may have been for
+                // somebody else.
+                f.maybe_next(if self.state == State::Called { 0.3 } else { 0.02 });
+            }
+            f.hear(&v, *err, if for_other { 0.1 } else { 0.01 });
+        }
+        if for_other {
+            // The next one will be ours.
+            f.pass(23.0);
+        } else if heard {
+            let (n, p) = f.best();
+            self.doubtful = p < SURE;
+            self.got = Some(n.to_string());
+        }
+    }
+
     fn take_exchange(&mut self, toks: &[String], for_other: bool) {
+        if self.numbers.is_some() {
+            return self.take_number(toks, for_other);
+        }
         if for_other && self.got.is_some() {
             return;
         }

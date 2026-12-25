@@ -6,7 +6,8 @@
 
 use crate::cty::{Cty, Place};
 use crate::rank::Station;
-use crate::rules::Contest;
+use crate::rules::{Contest, Field};
+use crate::serial::{Forecast, error_rate};
 use crate::feed::Word;
 use crate::calls::{as_callsign, scp_known, split_glued};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -22,6 +23,9 @@ pub struct Reading {
     pub freq_hz: f64,
     pub call: String,
     pub exch: String,
+    /// The same as it was read, and how strong the station was.
+    pub raw: String,
+    pub snr_db: f32,
     /// Lowest confidence of its characters.
     pub conf: f32,
     /// Sent by the running station (else by one that answered it).
@@ -248,7 +252,7 @@ impl<'a> Copy<'a> {
             s.runner_sent = Some(t);
             s.runner_t = t;
         }
-        Some(Reading { t, freq_hz: s.freq_hz, call, exch, conf: s.part_conf, runner })
+        Some(Reading { t, freq_hz: s.freq_hz, call, exch, raw: part, snr_db: s.snr_db, conf: s.part_conf, runner })
     }
 
     fn token(&mut self, w: &Word, tok: &str) -> Option<()> {
@@ -379,10 +383,40 @@ impl<'a> Copy<'a> {
     /// The exchange to expect of `call`. A single reading counts when the
     /// country file says the same.
     pub fn exchange(&self, call: &str) -> Option<String> {
+        if self.cty.lookup(call).and_then(|p| self.contest.field(&self.me, p)) == Some(Field::Serial) {
+            return None; // another one every time: see `forecast`
+        }
         self.majority(call).or_else(|| {
             let g = self.contest.guess(self.cty.lookup(call)?)?;
             self.readings.get(call)?.iter().any(|r| r.exch == g).then_some(g)
         })
+    }
+
+    /// What number `call` may send to us at `now`.
+    pub fn forecast(&self, call: &str, now: f64) -> Forecast {
+        let mut f = Forecast::new(self.contest.minutes(now));
+        let mut last: Option<f64> = None;
+        for r in self.readings.get(call).into_iter().flatten().filter(|r| r.runner) {
+            if let Some(t) = last {
+                f.pass(r.t - t);
+            }
+            f.hear(&[&r.raw], error_rate(r.snr_db), 0.06);
+            last = Some(r.t);
+        }
+        if let Some(t) = last {
+            f.pass(now - t);
+        }
+        f
+    }
+
+    /// The exchange to show before a call: as overheard, or the number that
+    /// comes next, "~47".
+    pub fn expects(&self, call: &str, now: f64) -> Option<String> {
+        let serial = self.contest.field(&self.me, self.cty.lookup(call)?) == Some(Field::Serial);
+        if !serial {
+            return self.exchange(call);
+        }
+        self.readings.get(call)?.iter().any(|r| r.runner).then(|| format!("~{}", self.forecast(call, now).best().0))
     }
 
     /// Stations running now.
@@ -488,6 +522,21 @@ mod tests {
             run(Contest::Ninea, "SP4Z SP4Z TEST DL1A DL1A 5NN 28 TU SP4Z SP4Z TEST JA1A JA1A 5NN 28 _ TU SP4Z TEST"),
             [r("SP4Z", "28", true), r("SP4Z", "28", true)]
         );
+    }
+
+    #[test]
+    fn number_to_expect() {
+        let cty = Cty::parse(SAMPLE);
+        let mut c = Copy::new(Contest::Ttc, cty.lookup("SQ5TK").unwrap().clone(), &cty);
+        // 1945 UTC; the 7 of T47 is read as 8.
+        let start = 86400.0 * 20_000.0 + 19.75 * 3600.0;
+        let text = "TEST DL1A DL1A SP4Z 5NN T45 5NN T12 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ JA1A 5NN T46 5NN TT3 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ 9A1A 5NN T48 5NN T21 TU DL1A TEST";
+        for (i, w) in text.split(' ').enumerate().filter(|w| w.1 != "_") {
+            c.feed(&Word { t: start + i as f64, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into() });
+        }
+        assert_eq!(c.expects("SP4Z", start + 60.0), None);
+        let e = c.expects("DL1A", start + 60.0).unwrap();
+        assert!(e == "~48" || e == "~49", "{e}");
     }
 
     #[test]
