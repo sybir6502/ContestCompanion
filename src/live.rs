@@ -1,6 +1,7 @@
 //! Taking part, with a screen and a few keys: the program shows whom to call
 //! and what to answer, the operator sends it with the own key and says so
-//! by a key press. Every call and every log entry is the operator's.
+//! by a key press, or has the radio send it by that key press (`rig.rs`).
+//! Every call and every log entry is the operator's.
 
 mod ui;
 
@@ -12,6 +13,7 @@ use crate::practice::{Partner, Practice};
 use crate::qso::{Qso, Reply, Say, State};
 use crate::rank::{self, Choice, Outlook, Station};
 use crate::report::Setup;
+use crate::rig::{self, Do, Rig, Said};
 use crate::rules::{Contest, Field, band};
 use crate::serial::error_rate;
 use crate::sound::{Cmd, Heard, Radio};
@@ -32,6 +34,12 @@ const OVER: f64 = 1.5;
 const OVER_MORE_TO_COME: f64 = 2.5;
 /// Without an answer for this long after our call, call again [s].
 const NO_ANSWER: f64 = 5.0;
+/// The radio needs this long to start [s].
+const RADIO_STARTS: f64 = 0.3;
+/// A key that is held down repeats faster than this [s].
+const HELD: f64 = 0.2;
+/// But it takes this long before it begins to repeat [s].
+const FIRST_REPEAT: f64 = 0.7;
 
 /// The contact being made.
 struct Contact {
@@ -86,6 +94,19 @@ pub struct Session<'a> {
     practice: bool,
     /// What we have just sent, and until when.
     out: Option<(Say, f64)>,
+    /// Our radio, if the program has one.
+    rig: Option<Linked>,
+    /// For the radio to do.
+    orders: Vec<Do>,
+    /// The last key, and when it came.
+    last_key: (u8, f64),
+    /// When Enter picked a station: still held down it must not call it.
+    picked: f64,
+}
+
+struct Linked {
+    transmit: bool,
+    up: bool,
 }
 
 /// A station on the screen: its call and band.
@@ -132,7 +153,38 @@ impl<'a> Session<'a> {
             log.load(&su.cty, &path)?;
         }
         let copy = Copy::new(su.contest, me, &su.cty);
-        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), dupes: Vec::new(), running: 0, next_list: 0.0, contact: None, links: Vec::new(), logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), dupes: Vec::new(), running: 0, next_list: 0.0, contact: None, links: Vec::new(), logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None, rig: None, orders: Vec::new(), last_key: (0, 0.0), picked: 0.0 })
+    }
+
+    /// Our speed as the radio's keyer can have it. With `transmit` it is ours.
+    pub fn speed_for_radio(&mut self, transmit: bool) -> u32 {
+        let w = self.wpm.round().clamp(5.0, 60.0);
+        if transmit {
+            self.wpm = w;
+        }
+        w as u32
+    }
+
+    /// Whether a key press makes the radio send.
+    fn transmits(&self) -> bool {
+        self.rig.as_ref().is_some_and(|r| r.transmit)
+    }
+
+    fn sending(&self, now: f64) -> bool {
+        self.contact.as_ref().is_some_and(|c| c.called && now < c.until)
+    }
+
+    /// What we have started to send did not go out, or not all of it: the
+    /// contact is where it was before.
+    fn unsent(&mut self, now: f64) {
+        if let Some(c) = &mut self.contact
+            && now < c.until
+        {
+            c.until = now;
+            if let Some((_, qso, words, _)) = c.before.take() {
+                (c.qso, c.words) = (qso, words);
+            }
+        }
     }
 
     fn cty(&self) -> &'a Cty {
@@ -307,11 +359,27 @@ impl<'a> Session<'a> {
         }
         self.contact = Some(Contact { call: s.call.clone(), freq_hz: s.freq_hz, source: source(&self.links, s.channel), qso, words: Vec::new(), last_word: 0.0, called: false, until: 0.0, before: None });
         self.note.clear();
+        self.tune(now);
+    }
+
+    /// The radio to the station we work.
+    fn tune(&mut self, now: f64) {
+        if self.transmits() && self.sending(now) {
+            self.unsent(now); // tuning ends it
+        }
+        if let (Some(_), Some(c)) = (&self.rig, &self.contact) {
+            self.orders.push(Do::Tune(c.freq_hz));
+        }
     }
 
     /// The operator has started to send this.
     fn sent(&mut self, say: Say, now: f64) {
         let units = crate::serial::length(&self.text(say));
+        let radio = self.transmits();
+        if radio && self.sending(now) {
+            self.note = "Still sending: Esc stops it".into();
+            return;
+        }
         let Some(c) = &mut self.contact else { return };
         if c.called {
             let mut q = c.qso.clone();
@@ -330,7 +398,14 @@ impl<'a> Session<'a> {
         c.words.clear();
         c.qso.sent(say);
         c.called = true;
-        c.until = now + units as f64 * 1.2 / self.wpm;
+        let secs = units as f64 * 1.2 / self.wpm;
+        c.until = now + secs;
+        if radio {
+            c.until += RADIO_STARTS;
+            let freq_hz = c.freq_hz;
+            self.orders.push(Do::Send { text: self.text(say), freq_hz, secs });
+        }
+        let Some(c) = &self.contact else { return };
         self.out = Some((say, c.until));
     }
 
@@ -361,6 +436,20 @@ impl<'a> Session<'a> {
         if k == 3 {
             return Ok(false);
         }
+        let held = std::mem::replace(&mut self.last_key, (k, now));
+        // One transmission for each time a key is pressed.
+        if self.transmits() && k != 127 && k != UP && k != DOWN && self.typing.is_none() && held.0 == k && now - held.1 < HELD {
+            return Ok(true);
+        }
+        // Before anything else Esc means it.
+        if k == 27 && self.transmits() {
+            self.orders.push(Do::Stop);
+            if self.sending(now) {
+                self.unsent(now);
+                self.note = "Stopped".into();
+                return Ok(true);
+            }
+        }
         if let Some(t) = &mut self.typing {
             let (Typing::Exchange(s) | Typing::Call(s)) = t;
             match k {
@@ -386,6 +475,7 @@ impl<'a> Session<'a> {
                         let s = c.station.clone();
                         self.mark = Some(id(&s));
                         self.start(&s, now);
+                        self.picked = if k.is_ascii_digit() { 0.0 } else { now };
                     } else if let Some(s) = self.shown().get(i).filter(|_| !k.is_ascii_digit()).map(|s| s.call.clone()) {
                         self.note = format!("DUPE: {s} is in the log already");
                     }
@@ -402,6 +492,7 @@ impl<'a> Session<'a> {
             return Ok(true);
         }
         match k {
+            b'\r' | b'\n' if self.transmits() && now - self.picked < FIRST_REPEAT => {}
             b'\r' | b'\n' | b' ' => {
                 if let Some((a, q, _)) = self.advice(now) {
                     match a.say {
@@ -419,7 +510,11 @@ impl<'a> Session<'a> {
             b'a' => self.sent(Say::AskExchange, now),
             b'l' => self.enter(now)?,
             b'e' => self.typing = Some(Typing::Exchange(String::new())),
+            b't' if self.rig.is_some() => self.tune(now),
             b'x' | 27 => {
+                if self.transmits() && self.sending(now) {
+                    self.orders.push(Do::Stop);
+                }
                 self.contact = None;
                 self.next_list = 0.0;
                 self.note = "Left without a log entry".into();
@@ -456,6 +551,22 @@ impl<'a> Session<'a> {
             },
             None => {}
         }
+    }
+
+    fn rig_said(&mut self, x: Said, now: f64) {
+        self.note = match x {
+            Said::Note(n) => n,
+            Said::Failed(n) => {
+                self.unsent(now);
+                n
+            }
+            Said::Link(up, n) => {
+                if let Some(r) = &mut self.rig {
+                    r.up = up;
+                }
+                n
+            }
+        };
     }
 
     /// The station the arrows are on. The list moves under them, so they
@@ -541,6 +652,7 @@ enum In {
     /// A skimmer is connected or lost.
     Link(usize, bool, String),
     Note(String),
+    Rig(Said),
     Key(u8),
 }
 
@@ -611,7 +723,7 @@ pub enum Source {
 }
 
 /// On a terminal: the screen and the keys. Else only the list, now and then.
-pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut radio: Option<Radio>) -> Result<()> {
+pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut radio: Option<Radio>, rig: Option<(String, u32, rig::Plan)>) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let feed = tx.clone();
     match from {
@@ -635,6 +747,16 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
     s.practice = practice.is_some();
     let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let mut screen = if full { Some(Screen(ratatui::try_init()?)) } else { None };
+    // It has to end before the screen does, with what it sends.
+    let rig = match rig {
+        Some((path, baud, plan)) if full => {
+            s.rig = Some(Linked { transmit: plan.transmit, up: false });
+            let say = tx.clone();
+            Some(Rig::new(move || rig::open(&path, baud), plan, move |x| drop(say.send(In::Rig(x)))))
+        }
+        Some(_) => bail!("--rig needs a terminal: every transmission is a key press"),
+        None => None,
+    };
     if full {
         std::thread::spawn(move || {
             while let Ok(e) = event::read() {
@@ -670,10 +792,19 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
             }
             Ok(In::Note(n)) if full => s.note = n,
             Ok(In::Note(n)) => eprintln!("{n}"),
+            Ok(In::Rig(x)) => {
+                touched = true;
+                s.rig_said(x, now);
+            }
             Ok(In::Key(k)) => {
                 touched = true;
                 if !s.key(k, now)? {
                     return Ok(());
+                }
+                for d in s.orders.drain(..) {
+                    if let Some(r) = &rig {
+                        r.send(d);
+                    }
                 }
                 if let Some(p) = &mut practice {
                     if let Some((say, until)) = s.out.take() {
@@ -771,6 +902,79 @@ mod tests {
         for x in ["jsonl", "cbr"] {
             let _ = std::fs::remove_file(p.with_extension(x));
         }
+    }
+
+    #[test]
+    fn a_key_press_is_one_transmission() {
+        with("radio", |a| {
+            let orders = |a: &mut Air| -> Vec<String> {
+                a.s.orders.drain(..).map(|d| match d {
+                    Do::Tune(hz) => format!("tune {hz}"),
+                    Do::Send { text, .. } => text,
+                    Do::Stop => "stop".into(),
+                }).collect()
+            };
+            a.s.rig = Some(Linked { transmit: true, up: true });
+            a.key(b'1');
+            assert_eq!(orders(a), ["tune 7020000"]);
+            // Held down: once, also after the end of the transmission.
+            for _ in 0..200 {
+                a.key(b'c');
+                a.t += 0.03;
+            }
+            assert_eq!(orders(a), ["SQ5TK"]);
+            a.wait(1.0);
+            a.key(b'c');
+            a.t += 0.5;
+            a.key(b'r'); // still sending
+            assert_eq!(orders(a), ["SQ5TK"]);
+            a.key(27); // stops, and stays with the station
+            assert_eq!(orders(a), ["stop"]);
+            assert!(a.s.contact.is_some());
+            assert_eq!(a.say().0, Say::Nothing); // listening
+            a.t += 0.5;
+            a.hear("SQ5TK 5NN T46");
+            assert_eq!(a.say(), (Say::Report, true));
+            // The radio did not do it: the answer is not forgotten.
+            a.key(b'\r');
+            assert_eq!(orders(a), ["5NN TT1"]);
+            a.s.rig_said(Said::Failed("Not sent".into()), a.t);
+            assert_eq!(a.say(), (Say::Report, true));
+            a.t += 0.5;
+            a.key(b'\r');
+            a.t += 0.5;
+            a.key(b'x'); // leaves it, and the radio stops
+            assert_eq!(orders(a), ["5NN TT1", "stop"]);
+            assert!(a.s.contact.is_none());
+        });
+    }
+
+    #[test]
+    fn enter_held_down_does_not_call() {
+        with("held", |a| {
+            a.s.rig = Some(Linked { transmit: true, up: true });
+            a.key(b'\r');
+            a.t += 0.5;
+            for _ in 0..50 {
+                a.key(b'\r');
+                a.t += 0.03;
+            }
+            assert!(matches!(a.s.orders[..], [Do::Tune(_)]));
+            a.t += 0.5;
+            a.key(b'\r');
+            assert!(matches!(a.s.orders[..], [_, Do::Send { .. }]));
+        });
+    }
+
+    #[test]
+    fn without_transmit_the_radio_is_only_tuned() {
+        with("tuned", |a| {
+            a.s.rig = Some(Linked { transmit: false, up: true });
+            for k in [b'1', b'c', b'r', 27, 27] {
+                a.key(k);
+            }
+            assert!(matches!(a.s.orders[..], [Do::Tune(_)]));
+        });
     }
 
     #[test]

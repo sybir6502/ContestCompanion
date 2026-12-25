@@ -1,5 +1,6 @@
 //! ContestCompanion: listens to a skimmer during a CW contest and tells the
-//! operator which station to call next. It does not transmit.
+//! operator which station to call next. It transmits only with --transmit, one
+//! key press of the operator at a time.
 
 mod calls;
 mod copy;
@@ -13,6 +14,7 @@ mod practice;
 mod qso;
 mod rank;
 mod report;
+mod rig;
 mod rules;
 mod serial;
 mod sim;
@@ -60,6 +62,18 @@ enum Cmd {
         /// Our speed: how long the program takes what it hears for our own signal
         #[arg(long, default_value_t = 28.0)]
         wpm: f64,
+        /// Serial port of a Yaesu FTX-1 (its CAT-1): picking a station tunes the radio
+        #[arg(long, value_name = "PORT", conflicts_with = "replay")]
+        rig: Option<String>,
+        /// CAT-1 RATE as set in the radio
+        #[arg(long, default_value_t = 38400, requires = "rig")]
+        rig_baud: u32,
+        /// Added to the skimmer's frequencies when tuning [Hz]
+        #[arg(long, default_value_t = 0.0, requires = "rig", allow_hyphen_values = true)]
+        rig_offset: f64,
+        /// Let the radio send what a key press stands for. It overwrites CW memory 5. Without BK-IN on the radio only its sidetone is heard
+        #[arg(long, requires = "rig")]
+        transmit: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -191,7 +205,7 @@ fn main() -> Result<()> {
             print!("{}", name.map_or_else(|| Ok(rules::list()), |n| rules::text(&n))?);
             Ok(())
         }
-        Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, common } => {
+        Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, rig, rig_baud, rig_offset, transmit, common } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
             let path = log.map_or_else(|| live::log_path(su.contest, replay.is_some(), now), Ok)?;
@@ -220,7 +234,12 @@ fn main() -> Result<()> {
             if silent {
                 session.note = "No recording of the band (--iq): stations are heard only once you call them".into();
             }
-            live::run(from, session, practice, radio)
+            let rig = rig.map(|path| {
+                let k = su.contest;
+                let plan = rig::Plan { offset: rig_offset, transmit, wpm: session.speed_for_radio(transmit), allows: Box::new(move |hz| k.allows(hz)) };
+                (path, rig_baud, plan)
+            });
+            live::run(from, session, practice, radio, rig)
         }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());

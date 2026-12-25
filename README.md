@@ -1,8 +1,8 @@
 # ContestCompanion
 
 Listens to a CW contest through a skimmer and tells the operator whom to call
-next. The operator decides and starts every contact; the program does not
-transmit. It is also a contest simulator: practise on a recording of a real band
+next. The operator decides and starts every contact. It can tune a Yaesu FTX-1 and have
+it send, one key press at a time ([below](#with-a-radio-yaesu-ftx-1)). It is also a contest simulator: practise on a recording of a real band
 ([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
 Contests it knows, as seen from Europe:
@@ -100,6 +100,44 @@ station. `--skimmer` can be given several times, for instance one receiver per b
 their stations come in one list, and each is heard through the receiver that hears it.
 
 When the output is not a terminal, `live` only prints the list now and then.
+
+### With a radio: Yaesu FTX-1
+
+**Not tried on a radio yet.** The commands come from Hamlib's driver and the radio's
+manual, so begin as described here, without a signal on the air.
+
+```sh
+contest-companion live --contest ttc --mycall SP5XYZ --rig /dev/ttyUSB0             # tunes only
+contest-companion live --contest ttc --mycall SP5XYZ --rig /dev/ttyUSB0 --transmit  # and sends
+```
+
+`--rig` is the port of the radio's CAT-1 (on Linux your user has to be in the group `dialout`). Picking a station puts the radio on its
+frequency, in CW; `t` does so again. If the radio is beside the stations by the same
+amount every time, correct that with `--rig-offset` (Hz).
+
+With `--transmit` the keys that otherwise say "sent" make the radio send: Enter what
+is shown, `c`, `r`, `b`, `n`, `a` the rest. One key press is one transmission; a key held down
+does not repeat it. **Esc stops a transmission at once**, and so does the end of the
+program. The text is written to CW memory 5 of the radio, **whatever was in it is lost**,
+and played from there at the speed of `--wpm`. Paddle and key go on working.
+
+In the radio, once:
+
+* CAT-1 RATE 38400 (or say `--rig-baud`).
+* CW SETTING → KEYER → CW MEMORY 5: `TEXT`.
+* CW SETTING → PC KEYING and every RPTT SELECT: `OFF`, or opening the port may key the
+  transmitter.
+* TX TIME OUT TIMER: 1 min. This also ends what no program can end any more.
+* The power. The program never changes it.
+
+First try it with BK-IN **off**: the radio then plays the text in the sidetone and
+transmits nothing. Next with BK-IN on, lowest power and a dummy load, Esc included. Only then with an
+antenna, after checking its SWR on the band. The program never switches BK-IN on.
+
+It refuses to send outside the bands of the contest, on the beacon frequencies, when the radio
+is not in CW, has been turned away from the station or sends with its other receiver, and
+when memory 5 does not hold what is to be sent. A transmission that goes on 4 s longer than
+it should is stopped.
 
 ## Contest simulator: practise on a recorded band
 

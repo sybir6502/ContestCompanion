@@ -201,8 +201,29 @@ i filtrem pasmowym. Skimmery wspólne w sieci lokalnej.
   ogłuszyć wszystkie. Stąd osobny odbiornik z filtrem na pasmo. **Do zmierzenia.**
 * **Dalej:** wspólny log (mały serwer przy skimmerze, TCP, pełna kopia u każdego,
   UDP tylko do znalezienia serwera), rezerwacja stacji, numery kolejne z serwera,
-  informacja „nadaję” dla skimmera, spoty z RBN/klastra jako zapas, strojenie
-  i kluczowanie radia (FTX-1: dwa porty USB, CAT i CW).
+  informacja „nadaję” dla skimmera, spoty z RBN/klastra jako zapas.
+
+## Radio FTX-1 (`rig.rs`, `live --rig PORT [--transmit]`)
+
+Od 2026-12-25. **Na prawdziwym radiu jeszcze niesprawdzone**, tylko w testach i na
+sztucznym radiu na porcie pty. Komendy ze sterownika Hamliba (`rigs/yaesu/ftx1`) i z instrukcji
+obsługi; oficjalnej instrukcji CAT nie udało się pobrać.
+
+* Wybór stacji stroi radio (`FA`, CW-U, nadawanie na głównym odbiorniku). Bez `--transmit`
+  nic więcej.
+* `--transmit`: naciśnięcie klawisza wpisuje tekst do pamięci CW nr 5 (`KM5…}`), odczytuje go
+  i odtwarza (`KY05`). Kluczuje radio, więc nadanie kończy się samo, także gdy program padnie.
+  Linie DTR/RTS nieużywane: przy otwarciu portu mogłyby włączyć nadajnik.
+* Zabezpieczenia: Esc i koniec programu przerywają (`KY00`, `TX0`), jedno naciśnięcie to jedno
+  nadanie, limit czasu, tylko pasma zawodów, bez częstotliwości latarni NCDXF, kontrola
+  częstotliwości, emisji i treści pamięci przed każdym nadaniem. Nic nie czeka na powrót
+  połączenia. Program nie włącza BK-IN i nie zmienia mocy.
+* **Do sprawdzenia przy radiu, po kolei:** (1) `--rig` bez `--transmit`: czy stroi i czy
+  częstotliwość się zgadza (`--rig-offset`); (2) `--transmit` z wyłączonym BK-IN, sam odsłuch:
+  tekst, `}` na końcu, odpowiedź na `KM5;`, tempo, Esc; (3) najmniejsza moc i sztuczne
+  obciążenie; (4) SWR anteny na każdym paśmie, dopiero potem antena.
+* **Później:** SWR z radia (`RM6`; skala nieznana, zmierzyć), informacja „nadaję” dla
+  skimmera, nadawanie przez HL2.
 
 ## Zawody (`contests/*.toml`, `rules.rs`)
 

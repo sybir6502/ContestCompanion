@@ -50,7 +50,8 @@ impl Session<'_> {
         );
         f.render_widget(
             if working {
-                keys(help.width >= 100, &[("Enter", "sent/log"), ("c", "call"), ("r", "rprt"), ("b", "both"), ("n", "nr"), ("a", "nr?"), ("e", "edit"), ("l", "log"), ("x", "leave")])
+                let more: &[_] = if self.rig.is_some() { &[("t", "tune")] } else { &[] };
+                keys(help.width >= 100, &[&[("Enter", if self.transmits() { "SEND/log" } else { "sent/log" }), ("c", "call"), ("r", "rprt"), ("b", "both"), ("n", "nr"), ("a", "nr?"), ("e", "edit"), ("l", "log"), ("x", "leave")], more].concat())
             } else {
                 keys(help.width >= 100, &[("1-9", "work"), ("\u{2191}\u{2193} Enter", "work"), ("/", "call"), ("u", "undo"), ("^C", "quit")])
             },
@@ -76,6 +77,14 @@ impl Session<'_> {
         v.push(format!("  {}  ", self.log.summary()).bold());
         v.push(format!("next {}", self.my_code()).green());
         v.push(format!("  {} stations", self.running).dark_gray());
+        if let Some(r) = &self.rig {
+            v.push(match r {
+                _ if !r.up => "  no radio".red().bold(),
+                _ if r.transmit && self.sending(now) => "  SENDING".white().on_red().bold(),
+                _ if r.transmit => "  radio: sends".yellow(),
+                _ => "  radio: tuned only".dark_gray(),
+            });
+        }
         for (a, _) in self.links.iter().filter(|l| !l.1) {
             v.push(format!("  no {a}").red().bold());
         }
