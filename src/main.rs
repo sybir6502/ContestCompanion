@@ -8,6 +8,7 @@ mod drill;
 mod feed;
 mod live;
 mod log;
+mod net;
 mod practice;
 mod qso;
 mod rank;
@@ -33,9 +34,9 @@ struct Cli {
 enum Cmd {
     /// Listen to a running skimmer and show whom to call
     Live {
-        /// Where the skimmer serves its words (skimmer decode --words-port)
+        /// Where the skimmer serves its words (skimmer decode --words-port 7373 --audio-port 7374: the sound is on the next port). Several, e.g. one per band: say it again for each
         #[arg(long, default_value = "127.0.0.1:7373")]
-        skimmer: String,
+        skimmer: Vec<String>,
         /// Practice: words of a recording ("skimmer words") instead of the skimmer, at normal speed
         #[arg(long, value_name = "PATH")]
         replay: Option<PathBuf>,
@@ -45,8 +46,8 @@ enum Cmd {
         /// The recording itself, to hear its stations, with its .meta (default: iq.cs16 next to the words)
         #[arg(long, value_name = "PATH", requires = "replay")]
         iq: Option<PathBuf>,
-        /// Practise without sound
-        #[arg(long, requires = "replay")]
+        /// Without sound
+        #[arg(long)]
         mute: bool,
         /// Log to continue or begin (default: ~/.local/share/contest-companion, going on with one of the last two days)
         #[arg(long, value_name = "PATH")]
@@ -187,17 +188,29 @@ fn main() -> Result<()> {
             let iq = iq.or_else(|| Some(replay.as_ref()?.with_file_name("iq.cs16")).filter(|p| p.exists()));
             let silent = replay.is_some() && !mute && iq.is_none();
             let practice = if replay.is_some() {
-                let sound = if mute { None } else { Some(sound::play(iq.as_deref())?) };
+                let sound = if mute { None } else { Some(sound::play(iq.map_or(sound::Band::None, sound::Band::File))?) };
                 Some(practice::Practice::new(now as u64, su.contest == rules::Contest::Ttc, sound))
             } else {
                 None
             };
-            let from = replay.map_or(live::Source::Skimmer(skimmer), |p| live::Source::File(p, skip.max(0.0)));
+            // On the air the program is of use without sound too.
+            let mut radio = None;
+            if practice.is_none() && !mute && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                let at = skimmer
+                    .iter()
+                    .map(|s| {
+                        let (host, port) = s.rsplit_once(':').with_context(|| format!("{s}: HOST:PORT"))?;
+                        Ok(format!("{host}:{}", port.parse::<u16>().ok().and_then(|p| p.checked_add(1)).with_context(|| format!("{s}: HOST:PORT"))?))
+                    })
+                    .collect::<Result<_>>()?;
+                radio = sound::play(sound::Band::Net(at)).inspect_err(|e| eprintln!("{e:#}")).ok();
+            }
+            let from = replay.map_or(live::Source::Skimmers(skimmer), |p| live::Source::File(p, skip.max(0.0)));
             let mut session = live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?;
             if silent {
                 session.note = "No recording of the band (--iq): stations are heard only once you call them".into();
             }
-            live::run(from, session, practice)
+            live::run(from, session, practice, radio)
         }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());

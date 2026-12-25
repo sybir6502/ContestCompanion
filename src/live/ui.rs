@@ -69,6 +69,9 @@ impl Session<'_> {
         v.push(format!("  {}  ", self.log.summary()).bold());
         v.push(format!("next {}", self.my_code()).green());
         v.push(format!("  {} stations", self.running).dark_gray());
+        for (a, _) in self.links.iter().filter(|l| !l.1) {
+            v.push(format!("  no {a}").red().bold());
+        }
         v.into()
     }
 

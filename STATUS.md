@@ -185,6 +185,25 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 `cale64.cs16` to całe nagranie zawężone do 64 kHz, `calosc2.jsonl` słowa z niego,
 `w*.jsonl` słowa sprzed poprawki, `rbn40.txt`).
 
+## Kilku operatorów (multi-op, plan)
+
+Jeden znak, każdy operator na swoim paśmie, z własną anteną, radiem, komputerem
+i filtrem pasmowym. Skimmery wspólne w sieci lokalnej.
+
+* **Jest:** kilka skimmerów w jednym `live` (`--skimmer` kilka razy; stacja słyszana
+  przez dwa jest na liście raz) i odsłuch podświetlonej stacji przez skimmer (`net.rs`,
+  port słów + 1). Podczas naszego nadawania odsłuch milknie.
+* **Głuchnięcie skimmera, policzone na nagraniu 9A DX (40 m, 2 h):** gdy ktoś na tym
+  paśmie szuka stacji (nadaje 4,5–7,5 s co 23 s), lista traci 3–4% stacji, dobrych
+  odczytów wymiany jest 1282–1012 zamiast 2003. Gdy ktoś woła CQ (połowa czasu):
+  267 stacji zamiast 314 i 147 odczytów. Przyjęte: głuchy tylko w czasie nadawania.
+* HL2 ma jeden przetwornik na całe widmo, więc silny nadajnik na jednym paśmie może
+  ogłuszyć wszystkie. Stąd osobny odbiornik z filtrem na pasmo. **Do zmierzenia.**
+* **Dalej:** wspólny log (mały serwer przy skimmerze, TCP, pełna kopia u każdego,
+  UDP tylko do znalezienia serwera), rezerwacja stacji, numery kolejne z serwera,
+  informacja „nadaję” dla skimmera, spoty z RBN/klastra jako zapas, strojenie
+  i kluczowanie radia (FTX-1: dwa porty USB, CAT i CW).
+
 ## Do zrobienia
 
 1. **Kto prowadzi na częstotliwości:** 24% łączności przepada, bo program nie

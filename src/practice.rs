@@ -8,9 +8,8 @@ use crate::feed::Word;
 use crate::qso::Say;
 use crate::rules::number;
 use crate::serial::length;
-use crate::sound::Cmd;
+use crate::sound::{Cmd, Heard, Radio};
 use std::collections::VecDeque;
-use std::sync::mpsc;
 
 /// The decoder hands a word out this long after its end [s].
 const DELAY: f64 = 1.5;
@@ -43,41 +42,32 @@ pub struct Practice {
     r: Rng,
     others: Vec<&'static str>,
     fake: Option<Fake>,
-    /// What is heard now: call, frequency.
-    tuned: Option<(String, f64)>,
     queue: VecDeque<Word>,
-    sound: Option<mpsc::Sender<Cmd>>,
+    sound: Option<Radio>,
     counters: Option<Vec<Counter>>,
 }
 
 impl Practice {
-    pub fn new(seed: u64, numbers: bool, sound: Option<mpsc::Sender<Cmd>>) -> Practice {
+    pub fn new(seed: u64, numbers: bool, sound: Option<Radio>) -> Practice {
         let others = scp_all().into_iter().filter(|c| (4..=6).contains(&c.len()) && !c.contains('/')).collect();
-        Practice { r: Rng(seed), others, fake: None, tuned: None, queue: VecDeque::new(), sound, counters: numbers.then(Vec::new) }
+        Practice { r: Rng(seed), others, fake: None, queue: VecDeque::new(), sound, counters: numbers.then(Vec::new) }
     }
 
     fn sound(&self, c: Cmd) {
         if let Some(s) = &self.sound {
-            let _ = s.send(c);
+            s.send(c);
         }
     }
 
-    /// The operator listens to this station (call, frequency, is it being
-    /// worked), or to none.
-    pub fn listen(&mut self, to: Option<(&str, f64, bool)>, now: f64) {
-        let over = self.fake.as_ref().is_some_and(|f| !to.is_some_and(|t| t.2 && t.0 == f.station.call));
+    /// The operator listens to this station, or to none.
+    pub fn listen(&mut self, to: Option<Heard>, now: f64) {
+        let over = self.fake.as_ref().is_some_and(|f| !to.is_some_and(|t| t.worked && t.call == f.station.call));
         if over {
             self.fake = None;
             self.queue.clear();
         }
-        let same = match (&self.tuned, &to) {
-            (Some(a), Some(b)) => a.0 == b.0 && (a.1 - b.1).abs() < 100.0,
-            (None, None) => true,
-            _ => false,
-        };
-        if over || !same {
-            self.tuned = to.map(|t| (t.0.to_string(), t.1));
-            self.sound(Cmd::Tune(to.map(|t| (t.1, now))));
+        if let Some(r) = &mut self.sound {
+            r.listen(to, over, now);
         }
     }
 
@@ -241,10 +231,10 @@ mod tests {
 
     #[test]
     fn tunes_only_when_it_has_to() {
-        let (tx, rx) = mpsc::channel();
-        let mut p = Practice::new(1, false, Some(tx));
-        let mut tunes = |to, now| {
-            p.listen(to, now);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = Practice::new(1, false, Some(Radio::new(tx, None)));
+        let mut tunes = |to: Option<(&str, f64, bool)>, now| {
+            p.listen(to.map(|(call, freq_hz, worked)| Heard { call, freq_hz, source: 0, worked }), now);
             rx.try_iter().filter(|c| matches!(c, Cmd::Tune(_))).count()
         };
         assert_eq!(tunes(Some(("DL1A", 7_020e3, false)), 1.0), 1);

@@ -14,6 +14,7 @@ use crate::rank::{self, Choice, Outlook, Station};
 use crate::report::Setup;
 use crate::rules::{Contest, Field, band};
 use crate::serial::error_rate;
+use crate::sound::{Cmd, Heard, Radio};
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
 use std::io::IsTerminal;
@@ -36,6 +37,8 @@ const NO_ANSWER: f64 = 5.0;
 struct Contact {
     call: String,
     freq_hz: f64,
+    /// The skimmer that hears it.
+    source: usize,
     /// As it was before the words below.
     qso: Qso,
     /// Words read since our last transmission.
@@ -70,6 +73,8 @@ pub struct Session<'a> {
     running: usize,
     next_list: f64,
     contact: Option<Contact>,
+    /// The skimmers and whether we are connected; none when practising.
+    links: Vec<(String, bool)>,
     /// When the last contact was logged: a second Enter picks nobody.
     logged: f64,
     /// Where the arrow keys are.
@@ -90,6 +95,26 @@ fn id(s: &Station) -> Id {
     (s.call.clone(), band(s.freq_hz))
 }
 
+/// Which of the skimmers a channel belongs to.
+fn source(links: &[(String, bool)], channel: u64) -> usize {
+    (channel % links.len().max(1) as u64) as usize
+}
+
+/// Of stations that two skimmers hear, the one of the better: the first,
+/// unless another hears it much louder.
+fn once_each(all: Vec<Station>, links: &[(String, bool)]) -> Vec<Station> {
+    let mut v: Vec<Station> = Vec::new();
+    for s in all {
+        let rank = |s: &Station| s.snr_db as f64 - 6.0 * source(links, s.channel).min(1) as f64;
+        match v.iter_mut().find(|x| links.len() > 1 && x.call == s.call && (x.freq_hz - s.freq_hz).abs() < 150.0) {
+            Some(x) if rank(&s) > rank(x) => *x = s,
+            Some(_) => {}
+            None => v.push(s),
+        }
+    }
+    v
+}
+
 fn words(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
@@ -107,7 +132,7 @@ impl<'a> Session<'a> {
             log.load(&su.cty, &path)?;
         }
         let copy = Copy::new(su.contest, me, &su.cty);
-        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), dupes: Vec::new(), running: 0, next_list: 0.0, contact: None, logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), dupes: Vec::new(), running: 0, next_list: 0.0, contact: None, links: Vec::new(), logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
     }
 
     fn cty(&self) -> &'a Cty {
@@ -169,6 +194,9 @@ impl<'a> Session<'a> {
         if (w.freq_hz - c.freq_hz).abs() > SAME_HZ || !c.called {
             return;
         }
+        if w.channel != u64::MAX && source(&self.links, w.channel) != c.source {
+            return;
+        }
         let end = w.t - w.late;
         if end < c.until {
             // Ours, or the end of what we have answered already.
@@ -203,7 +231,7 @@ impl<'a> Session<'a> {
         self.next_list = now + self.su.every.max(1.0);
         let done = self.su.contest.minutes(now).map_or(0.0, |m| m / 60.0);
         let o = Outlook { goal_points: self.su.goal_points, goal_mults: self.su.goal_mults, done };
-        let st = self.copy.stations(now);
+        let st = self.stations(now);
         self.running = st.len();
         self.list = rank::rank(&st, &self.log, self.cty(), &o, now);
         // The station the operator listens to stays in sight while it runs.
@@ -221,9 +249,13 @@ impl<'a> Session<'a> {
         self.list.iter().map(|c| &c.station).chain(&self.dupes).collect()
     }
 
+    fn stations(&self, now: f64) -> Vec<Station> {
+        once_each(self.copy.stations(now), &self.links)
+    }
+
     fn station(&self, now: f64) -> Option<Station> {
         let c = self.contact.as_ref()?;
-        self.copy.stations(now).into_iter().find(|s| s.call == c.call && (s.freq_hz - c.freq_hz).abs() < SAME_HZ)
+        self.copy.stations(now).into_iter().find(|s| source(&self.links, s.channel) == c.source && s.call == c.call && (s.freq_hz - c.freq_hz).abs() < SAME_HZ)
     }
 
     /// What to do now, and whether it can be done without waiting for more.
@@ -274,7 +306,7 @@ impl<'a> Session<'a> {
         if field == Field::Serial {
             qso = qso.numbers(self.copy.forecast(&s.call, now), error_rate(s.snr_db));
         }
-        self.contact = Some(Contact { call: s.call.clone(), freq_hz: s.freq_hz, qso, words: Vec::new(), last_word: 0.0, called: false, until: 0.0, before: None });
+        self.contact = Some(Contact { call: s.call.clone(), freq_hz: s.freq_hz, source: source(&self.links, s.channel), qso, words: Vec::new(), last_word: 0.0, called: false, until: 0.0, before: None });
         self.note.clear();
     }
 
@@ -412,7 +444,7 @@ impl<'a> Session<'a> {
                 }
             }
             // On the band where it still counts, if it is heard on two.
-            Some(Typing::Call(s)) => match self.copy.stations(now).iter().filter(|x| x.call == s).min_by_key(|x| self.log.is_dupe(now, x.freq_hz, &s)) {
+            Some(Typing::Call(s)) => match self.stations(now).iter().filter(|x| x.call == s).min_by_key(|x| self.log.is_dupe(now, x.freq_hz, &s)) {
                 Some(x) => {
                     if self.log.is_dupe(now, x.freq_hz, &s) {
                         self.contact = None;
@@ -433,12 +465,12 @@ impl<'a> Session<'a> {
         self.shown().iter().position(|s| Some(id(s)) == self.mark).unwrap_or(0)
     }
 
-    /// The station to listen to, and whether it is being worked: the one of
+    /// The station to listen to: the one of
     /// the contact, else the one the arrows are on.
-    fn listening(&self) -> Option<(&str, f64, bool)> {
+    fn listening(&self) -> Option<Heard<'_>> {
         match &self.contact {
-            Some(c) => Some((&c.call, c.freq_hz, true)),
-            None => self.shown().get(self.selected()).map(|s| (s.call.as_str(), s.freq_hz, false)),
+            Some(c) => Some(Heard { call: &c.call, freq_hz: c.freq_hz, source: c.source, worked: true }),
+            None => self.shown().get(self.selected()).map(|s| Heard { call: &s.call, freq_hz: s.freq_hz, source: source(&self.links, s.channel), worked: false }),
         }
     }
 
@@ -507,16 +539,30 @@ fn code(e: event::Event) -> Option<u8> {
 
 enum In {
     Feed(Event),
+    /// A skimmer is connected or lost.
+    Link(usize, bool, String),
     Note(String),
     Key(u8),
 }
 
-fn listen(addr: String, tx: mpsc::Sender<In>) {
+fn clock_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Words of skimmer `i` of `n`.
+fn listen(addr: String, i: usize, n: usize, tx: mpsc::Sender<In>) {
     loop {
         let note = match crate::feed::connect(&addr) {
             Ok(events) => {
-                let _ = tx.send(In::Note(format!("{addr}: connected")));
-                for e in events.map_while(Result::ok) {
+                let _ = tx.send(In::Link(i, true, format!("{addr}: connected")));
+                for mut e in events.map_while(Result::ok) {
+                    // The clocks of the skimmers may differ: ours counts. A
+                    // word is sent as soon as it is handed out.
+                    let t = clock_now();
+                    match &mut e {
+                        Event::Word(w) => (w.t, w.channel) = (t, w.channel * n as u64 + i as u64),
+                        Event::Time(x) => *x = t,
+                    }
                     if tx.send(In::Feed(e)).is_err() {
                         return;
                     }
@@ -525,7 +571,7 @@ fn listen(addr: String, tx: mpsc::Sender<In>) {
             }
             Err(e) => format!("{e:#}, trying again"),
         };
-        if tx.send(In::Note(note)).is_err() {
+        if tx.send(In::Link(i, false, note)).is_err() {
             return;
         }
         std::thread::sleep(Duration::from_secs(3));
@@ -560,24 +606,33 @@ fn play(path: &Path, skip: f64, tx: mpsc::Sender<In>) -> Result<()> {
 
 /// Where the words come from.
 pub enum Source {
-    Skimmer(String),
+    Skimmers(Vec<String>),
     /// Words of a recording, from this minute on.
     File(PathBuf, f64),
 }
 
 /// On a terminal: the screen and the keys. Else only the list, now and then.
-pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Result<()> {
+pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut radio: Option<Radio>) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let feed = tx.clone();
-    std::thread::spawn(move || match from {
-        Source::Skimmer(addr) => listen(addr, feed),
-        Source::File(p, skip) => {
-            if let Err(e) = play(&p, skip, feed.clone()) {
-                let _ = feed.send(In::Note(format!("{e:#}")));
-                std::thread::park();
+    match from {
+        Source::Skimmers(all) => {
+            s.links = all.iter().map(|a| (a.clone(), false)).collect();
+            s.copy.several = all.len() > 1;
+            for (i, a) in all.iter().cloned().enumerate() {
+                let (feed, n) = (feed.clone(), all.len());
+                std::thread::spawn(move || listen(a, i, n, feed));
             }
         }
-    });
+        Source::File(p, skip) => {
+            std::thread::spawn(move || {
+                if let Err(e) = play(&p, skip, feed.clone()) {
+                    let _ = feed.send(In::Note(format!("{e:#}")));
+                    std::thread::park();
+                }
+            });
+        }
+    }
     s.practice = practice.is_some();
     let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let mut screen = if full { Some(Screen(ratatui::try_init()?)) } else { None };
@@ -610,6 +665,10 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
                     (e, _) => s.event(&e),
                 }
             }
+            Ok(In::Link(i, up, n)) => {
+                s.links[i].1 = up;
+                if full { s.note = n } else { eprintln!("{n}") }
+            }
             Ok(In::Note(n)) if full => s.note = n,
             Ok(In::Note(n)) => eprintln!("{n}"),
             Ok(In::Key(k)) => {
@@ -621,6 +680,10 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
                     if let Some((say, until)) = s.out.take() {
                         p.sent(say, &s.text(say), s.wpm, now, until, || s.partner(now));
                     }
+                } else if let Some((_, until)) = s.out.take()
+                    && let Some(r) = &radio
+                {
+                    r.send(Cmd::Quiet(until - now));
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -637,6 +700,12 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
                 term.draw(|f| s.draw(f, now))?;
                 if let Some(p) = &mut practice {
                     p.listen(s.listening(), now);
+                }
+                if let Some(r) = &mut radio {
+                    r.listen(s.listening(), false, now);
+                    if let Some(n) = r.status.as_ref().and_then(|x| x.take()) {
+                        s.note = n;
+                    }
                 }
             }
         } else if s.su.every > 0.0 && clock.is_some() && now >= next {
@@ -734,7 +803,7 @@ mod tests {
             // Still there, marked, to be listened to but not worked.
             let line = a.screen(120).lines().find(|l| l.contains("DL1A") && l.contains("7020.0")).unwrap().to_string();
             assert!(line.contains("DUPE"), "{line}");
-            assert_eq!(a.s.listening().unwrap().0, "DL1A");
+            assert_eq!(a.s.listening().unwrap().call, "DL1A");
             a.key(b'\r');
             assert!(a.s.contact.is_none() && a.s.note.starts_with("DUPE"));
             a.key(b'u');
@@ -793,9 +862,39 @@ mod tests {
     }
 
     #[test]
+    fn two_skimmers() {
+        with("two", |a| {
+            a.s.links = vec![("a".into(), true), ("b".into(), true)];
+            a.s.copy.several = true;
+            // The same station on both (channels 2 and 3), 10 dB louder on
+            // the second, which reads its number too.
+            for w in "TEST 9A1A 9A1A TEST 9A1A 9A1A DL1A 5NN 022 TU 9A1A".split(' ') {
+                a.t += 0.8;
+                for (channel, snr_db) in [(2, 20.0), (3, 30.0)] {
+                    a.s.event(&Event::Word(Word { t: a.t, channel, freq_hz: 7_030e3, snr_db, conf: 1.0, text: w.into(), late: 0.5 }));
+                }
+            }
+            a.wait(2.0);
+            assert_eq!(a.s.copy.readings["9A1A"].len(), 1);
+            assert_eq!(a.s.list.iter().filter(|c| c.station.call == "9A1A").count(), 1);
+            for k in b"/9a1a\r" {
+                a.key(*k);
+            }
+            assert_eq!(a.s.listening().unwrap().source, 1);
+            a.key(b'\r');
+            a.wait(3.0);
+            // Only the words of that one count.
+            for channel in [2, 3] {
+                a.s.event(&Event::Word(Word { t: a.t, channel, freq_hz: 7_030e3, snr_db: 30.0, conf: 1.0, text: "SQ5TK".into(), late: 0.5 }));
+            }
+            assert_eq!(a.s.contact.as_ref().unwrap().words, ["SQ5TK"]);
+        });
+    }
+
+    #[test]
     fn listens_to_the_marked_station() {
         with("marked", |a| {
-            let at = |a: &Air| a.s.listening().map(|l| (l.0.to_string(), l.2));
+            let at = |a: &Air| a.s.listening().map(|l| (l.call.to_string(), l.worked));
             assert_eq!(at(a), Some(("DL1A".into(), false)));
             for w in "TEST 9A1A 9A1A TEST 9A1A 9A1A".split(' ') {
                 a.t += 0.8;

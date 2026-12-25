@@ -2,6 +2,7 @@
 //! (I/Q samples), our own keying and made-up answers, as an operator would
 //! hear them. Played by aplay.
 
+use crate::net::{Net, Status};
 use crate::serial::keying;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
@@ -19,12 +20,64 @@ const OURS: f64 = 500.0;
 const HALF: f64 = 250.0;
 
 pub enum Cmd {
-    /// Listen to this frequency from this time on; None: silence.
-    Tune(Option<(f64, f64)>),
+    /// Listen to this frequency from this time on, through this skimmer;
+    /// None: silence.
+    Tune(Option<(f64, f64, usize)>),
+    /// We send with our own radio for so many seconds: silence.
+    Quiet(f64),
     /// From now on the station is made up, this strong [dB].
     MadeUp(f32),
     /// Somebody sends this, so many seconds from now.
     Send { text: String, wpm: f64, ours: bool, after: f64 },
+}
+
+/// Where the band comes from.
+pub enum Band {
+    None,
+    File(std::path::PathBuf),
+    /// Skimmers with --audio-port.
+    Net(Vec<String>),
+}
+
+/// The station to listen to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard<'a> {
+    pub call: &'a str,
+    pub freq_hz: f64,
+    /// Which skimmer hears it.
+    pub source: usize,
+    /// In a contact with us (else only highlighted).
+    pub worked: bool,
+}
+
+/// The loudspeaker, tuned only when that is needed.
+pub struct Radio {
+    tx: mpsc::Sender<Cmd>,
+    tuned: Option<(String, f64, usize)>,
+    pub status: Option<Status>,
+}
+
+impl Radio {
+    pub fn new(tx: mpsc::Sender<Cmd>, status: Option<Status>) -> Radio {
+        Radio { tx, tuned: None, status }
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    /// `again`: also if it is tuned there.
+    pub fn listen(&mut self, to: Option<Heard>, again: bool, now: f64) {
+        let same = match (&self.tuned, &to) {
+            (Some(a), Some(b)) => a.0 == b.call && (a.1 - b.freq_hz).abs() < 100.0 && a.2 == b.source,
+            (None, None) => true,
+            _ => false,
+        };
+        if again || !same {
+            self.tuned = to.map(|t| (t.call.to_string(), t.freq_hz, t.source));
+            self.send(Cmd::Tune(to.map(|t| (t.freq_hz, now, t.source))));
+        }
+    }
 }
 
 /// A recording made with "skimmer decode --record".
@@ -63,6 +116,10 @@ struct Cw {
 
 pub struct Mixer {
     iq: Option<Iq>,
+    net: Option<Net>,
+    /// Samples from there, and the next one to use.
+    fresh: ([[f64; 2]; 80], usize),
+    quiet: u64,
     freq_hz: Option<f64>,
     made_up: Option<f32>,
     sending: Vec<Cw>,
@@ -80,7 +137,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    pub fn new(iq: Option<&Path>) -> Result<Mixer> {
+    pub fn new(from: Band) -> Result<Mixer> {
         const N: usize = 201;
         let mid = (N / 2) as f64;
         let mut taps: Vec<f64> = (0..N)
@@ -93,8 +150,12 @@ impl Mixer {
             .collect();
         let sum: f64 = taps.iter().sum();
         taps.iter_mut().for_each(|t| *t /= sum);
-        let iq = iq.map(Iq::open).transpose()?;
-        Ok(Mixer { iq, freq_hz: None, made_up: None, sending: Vec::new(), n: 0, tuned: 0, phase: 0.0, last: [0.0; 2], taps, line: vec![[0.0; 2]; N], level: 1e-4, seed: 1 })
+        let (iq, net) = match from {
+            Band::None => (None, None),
+            Band::File(p) => (Some(Iq::open(&p)?), None),
+            Band::Net(a) => (None, Some(Net::new(a))),
+        };
+        Ok(Mixer { iq, net, fresh: ([[0.0; 2]; 80], 80), quiet: 0, freq_hz: None, made_up: None, sending: Vec::new(), n: 0, tuned: 0, phase: 0.0, last: [0.0; 2], taps, line: vec![[0.0; 2]; N], level: 1e-9, seed: 1 })
     }
 
     pub fn take(&mut self, c: Cmd) {
@@ -103,12 +164,18 @@ impl Mixer {
                 self.made_up = None;
                 self.sending.clear();
                 self.freq_hz = to.map(|t| t.0);
-                self.level = 1e-4;
+                self.level = 1e-9;
+                self.quiet = 0;
                 self.tuned = self.n;
-                if let (Some(q), Some((_, t))) = (&mut self.iq, to) {
+                if let (Some(q), Some((_, t, _))) = (&mut self.iq, to) {
                     q.seek(t);
                 }
+                if let Some(n) = &mut self.net {
+                    n.tune(to.map(|t| (t.2, t.0)));
+                    self.fresh.1 = 80;
+                }
             }
+            Cmd::Quiet(s) => self.quiet = self.n + (s * RATE) as u64,
             Cmd::MadeUp(snr) => self.made_up = Some(snr),
             Cmd::Send { text, wpm, ours, after } => {
                 let dot = 1.2 / wpm * RATE;
@@ -134,6 +201,14 @@ impl Mixer {
         if let Some(snr) = self.made_up {
             let a = 1.5 * 10f64.powf(-(snr.clamp(6.0, 50.0) as f64) / 20.0);
             return [a * self.noise(), a * self.noise()];
+        }
+        if let Some(n) = &mut self.net {
+            if self.fresh.1 == self.fresh.0.len() {
+                n.read(RATE, &mut self.fresh.0);
+                self.fresh.1 = 0;
+            }
+            self.fresh.1 += 1;
+            return self.fresh.0[self.fresh.1 - 1];
         }
         let (Some(q), Some(f)) = (&mut self.iq, self.freq_hz) else { return [0.0; 2] };
         let many = (q.rate / RATE) as usize;
@@ -183,11 +258,14 @@ impl Mixer {
         if self.made_up.is_none() {
             // The same loudness for all stations.
             let mag = (b[0] * b[0] + b[1] * b[1]).sqrt();
-            self.level = if mag > self.level { self.level + 0.02 * (mag - self.level) } else { (self.level * 0.99997).max(1e-6) };
+            self.level = if mag > self.level { self.level + 0.02 * (mag - self.level) } else { (self.level * 0.99997).max(1e-9) };
             out *= 0.3 / self.level;
         }
         // Fade in while the filter and the loudness settle: no click.
         out *= ((n - self.tuned as f64 - 300.0) / 400.0).clamp(0.0, 1.0);
+        if self.n < self.quiet {
+            out = 0.0;
+        }
         let theirs: f64 = self.sending.iter().filter(|c| !c.ours).map(|c| Self::key(&c.marks, n)).sum();
         out += 0.3 * theirs * sin;
         // While we send, the receiver is silent.
@@ -199,9 +277,10 @@ impl Mixer {
     }
 }
 
-/// Plays in the background until the sender is dropped.
-pub fn play(iq: Option<&Path>) -> Result<mpsc::Sender<Cmd>> {
-    let mut m = Mixer::new(iq)?;
+/// Plays in the background until the radio is dropped.
+pub fn play(from: Band) -> Result<Radio> {
+    let mut m = Mixer::new(from)?;
+    let status = m.net.as_ref().map(Net::status);
     let mut child = Command::new("aplay")
         .args(["-q", "-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1", "--buffer-time=200000", "-"])
         .stdin(Stdio::piped())
@@ -241,7 +320,7 @@ pub fn play(iq: Option<&Path>) -> Result<mpsc::Sender<Cmd>> {
             std::thread::sleep(ahead.saturating_sub(Duration::from_millis(250)));
         }
     });
-    Ok(tx)
+    Ok(Radio::new(tx, status))
 }
 
 #[cfg(test)]
@@ -271,8 +350,8 @@ mod tests {
         std::fs::write(&p, raw).unwrap();
         let meta = format!("{}.meta", p.display());
         std::fs::write(&meta, "format = cs16\nrate = 64000\ncenter_hz = 7000000\nstart_unix = 100.5\n").unwrap();
-        let mut m = Mixer::new(Some(&p)).unwrap();
-        m.take(Cmd::Tune(Some((7_005_000.0, 100.5))));
+        let mut m = Mixer::new(Band::File(p.clone())).unwrap();
+        m.take(Cmd::Tune(Some((7_005_000.0, 100.5, 0))));
         let v: Vec<f64> = (0..12_000).map(|_| m.sample()).collect();
         std::fs::remove_file(&p).unwrap();
         std::fs::remove_file(&meta).unwrap();
@@ -284,8 +363,8 @@ mod tests {
 
     #[test]
     fn both_sides_are_heard() {
-        let mut m = Mixer::new(None).unwrap();
-        m.take(Cmd::Tune(Some((7_005_000.0, 0.0))));
+        let mut m = Mixer::new(Band::None).unwrap();
+        m.take(Cmd::Tune(Some((7_005_000.0, 0.0, 0))));
         m.take(Cmd::MadeUp(30.0));
         m.take(Cmd::Send { text: "T".into(), wpm: 6.0, ours: true, after: 0.0 }); // 0.6 s
         m.take(Cmd::Send { text: "T".into(), wpm: 6.0, ours: false, after: 1.0 });

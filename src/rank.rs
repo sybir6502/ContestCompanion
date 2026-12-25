@@ -15,6 +15,8 @@ use crate::rules::band;
 pub struct Station {
     pub call: String,
     pub freq_hz: f64,
+    /// Decoder channel; tells which skimmer hears it.
+    pub channel: u64,
     pub snr_db: f32,
     /// Last time its call was read here.
     pub last_heard: f64,
@@ -132,7 +134,7 @@ mod tests {
     use crate::rules::Contest;
 
     fn st(call: &str, snr_db: f32, last_heard: f64) -> Station {
-        Station { call: call.into(), freq_hz: 7_020e3, snr_db, last_heard, exch: None, times: 9, reports: 0, phase_t: last_heard, callers: 0 }
+        Station { call: call.into(), freq_hz: 7_020e3, channel: 0, snr_db, last_heard, exch: None, times: 9, reports: 0, phase_t: last_heard, callers: 0 }
     }
 
     #[test]

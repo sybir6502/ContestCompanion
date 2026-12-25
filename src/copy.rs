@@ -107,6 +107,8 @@ pub struct Copy<'a> {
     slots: BTreeMap<u64, Slot>,
     /// Channels in the middle of a number.
     pending: BTreeSet<u64>,
+    /// Words come from more than one skimmer.
+    pub several: bool,
     /// Exchanges read, by station.
     pub readings: HashMap<String, Vec<Reading>>,
 }
@@ -147,7 +149,7 @@ fn known(call: &str) -> bool {
 
 impl<'a> Copy<'a> {
     pub fn new(contest: Contest, me: Place, cty: &'a Cty) -> Copy<'a> {
-        Copy { contest, me, cty, slots: BTreeMap::new(), pending: BTreeSet::new(), readings: HashMap::new() }
+        Copy { contest, me, cty, slots: BTreeMap::new(), pending: BTreeSet::new(), several: false, readings: HashMap::new() }
     }
 
     /// Take the next word; exchanges completed by it are returned (and kept).
@@ -205,7 +207,12 @@ impl<'a> Copy<'a> {
 
     fn keep(&mut self, r: &[Reading]) {
         for r in r {
-            self.readings.entry(r.call.clone()).or_default().push(r.clone());
+            let v = self.readings.entry(r.call.clone()).or_default();
+            // Two skimmers read the same transmission.
+            if self.several && v.iter().rev().take(3).any(|x| (x.t - r.t).abs() < 4.0 && x.exch == r.exch && (x.freq_hz - r.freq_hz).abs() < 150.0) {
+                continue;
+            }
+            v.push(r.clone());
         }
     }
 
@@ -423,13 +430,14 @@ impl<'a> Copy<'a> {
     pub fn stations(&self, now: f64) -> Vec<Station> {
         let mut v: Vec<Station> = self
             .slots
-            .values()
-            .filter_map(|s| {
+            .iter()
+            .filter_map(|(id, s)| {
                 let call = s.runner.clone().filter(|_| s.noise <= NOISE_MAX)?;
                 (now - s.runner_t < RUN_OVER).then(|| Station {
                     exch: self.exchange(&call),
                     call,
                     freq_hz: s.freq_hz,
+                    channel: *id,
                     snr_db: s.snr_db,
                     last_heard: s.runner_t,
                     times: s.runner_n,

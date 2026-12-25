@@ -25,7 +25,7 @@ and preferably `MASTER.SCP` (<https://www.supercheckpartial.com/>), both in
 cargo build --release
 
 # live, the skimmer on this computer or another one
-skimmer decode --freq 7028 --decoder bayes --words-port 7373
+skimmer decode --freq 7028 --decoder bayes --words-port 7373 --audio-port 7374
 contest-companion live --contest ttc --mycall SP5XYZ --skimmer 127.0.0.1:7373
 
 # from a recording of the band
@@ -62,6 +62,12 @@ Stations in the log already stay at the end of the list, in grey and marked `DUP
 The log is saved after every contact (`~/.local/share/contest-companion/`, or
 `--log`), with a Cabrillo file next to it. Look through its header before sending it
 in. SP DX needs `--exchange` with your province, ARRL DX with your power.
+
+The highlighted station is heard through the skimmer's receiver, if the skimmer runs
+with `--audio-port` (the port after that of the words) and there is `aplay`; `--mute`
+does without. Any number of operators can use one skimmer, each listening to another
+station. `--skimmer` can be given several times, for instance one receiver per band:
+their stations come in one list, and each is heard through the receiver that hears it.
 
 To practise, play a recording of the band at normal speed, here from its 30th minute:
 
