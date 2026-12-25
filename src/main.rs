@@ -34,6 +34,12 @@ enum Cmd {
         /// Where the skimmer serves its words (skimmer decode --words-port)
         #[arg(long, default_value = "127.0.0.1:7373")]
         skimmer: String,
+        /// Practice: words of a recording ("skimmer words") instead of the skimmer, at normal speed
+        #[arg(long, value_name = "PATH")]
+        replay: Option<PathBuf>,
+        /// Start this many minutes into the recording
+        #[arg(long, default_value_t = 5.0, requires = "replay")]
+        skip: f64,
         /// Log to continue or begin (default: ~/.local/share/contest-companion, going on with one of the last two days)
         #[arg(long, value_name = "PATH")]
         log: Option<PathBuf>,
@@ -166,11 +172,12 @@ impl Common {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Live { skimmer, log, exchange, wpm, common } => {
+        Cmd::Live { skimmer, replay, skip, log, exchange, wpm, common } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
-            let path = log.map_or_else(|| live::log_path(su.contest, now), Ok)?;
-            live::run(&skimmer, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?)
+            let path = log.map_or_else(|| live::log_path(su.contest, replay.is_some(), now), Ok)?;
+            let from = replay.map_or(live::Source::Skimmer(skimmer), |p| live::Source::File(p, skip.max(0.0)));
+            live::run(from, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?)
         }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());

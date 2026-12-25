@@ -363,7 +363,8 @@ impl<'a> Session<'a> {
 
     pub fn screen(&self, now: f64) -> Result<String> {
         let mut out: Vec<u8> = Vec::new();
-        writeln!(out, "{} UTC   {}   next: {}   {} stations", log::utc_hms(now), self.log.summary(), self.my_code(), self.running)?;
+        let time = if now > 0.0 { format!("{} UTC", log::utc_hms(now)) } else { "Waiting for the skimmer".into() };
+        writeln!(out, "{time}   {}   next: {}   {} stations", self.log.summary(), self.my_code(), self.running)?;
         writeln!(out)?;
         if let Some((a, q, ready)) = self.advice(now) {
             let c = self.contact.as_ref().expect("advice needs one");
@@ -413,10 +414,14 @@ impl<'a> Session<'a> {
 
 /// Where the log goes unless told otherwise: on with the one of the last two
 /// days, or a new one.
-pub fn log_path(contest: Contest, now: f64) -> Result<PathBuf> {
+pub fn log_path(contest: Contest, practice: bool, now: f64) -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("HOME").context("no HOME: say --log")?).join(".local/share/contest-companion");
     std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
     let name = format!("{contest:?}").to_lowercase();
+    if practice {
+        // A new one every time, never the log of a real contest.
+        return Ok(dir.join(format!("practice-{name}-{now:.0}.jsonl")));
+    }
     Ok(recent(&dir, &name).unwrap_or_else(|| dir.join(format!("{name}-{}.jsonl", log::utc(now).0))))
 }
 
@@ -487,12 +492,52 @@ fn listen(addr: String, tx: mpsc::Sender<In>) {
     }
 }
 
+/// Words from a file at the speed they came: what was before `skip` minutes
+/// at once, so that the stations are known already.
+fn play(path: &Path, skip: f64, tx: mpsc::Sender<In>) -> Result<()> {
+    let mut start: Option<(f64, Instant)> = None;
+    let mut first = None;
+    for e in crate::feed::file(path)? {
+        let e = e?;
+        let t = e.t();
+        let from = *first.get_or_insert(t) + 60.0 * skip;
+        if t < from - 600.0 {
+            continue;
+        }
+        if t > from {
+            let (t0, i) = *start.get_or_insert_with(|| (t, Instant::now()));
+            std::thread::sleep(Duration::from_secs_f64((t - t0 - i.elapsed().as_secs_f64()).max(0.0)));
+        }
+        if tx.send(In::Feed(e)).is_err() {
+            return Ok(());
+        }
+    }
+    let _ = tx.send(In::Note("End of the recording".into()));
+    // The screen stays until the operator ends it.
+    std::thread::park();
+    Ok(())
+}
+
+/// Where the words come from.
+pub enum Source {
+    Skimmer(String),
+    /// Words of a recording, from this minute on.
+    File(PathBuf, f64),
+}
+
 /// On a terminal: the screen and the keys. Else only the list, now and then.
-pub fn run(addr: &str, mut s: Session) -> Result<()> {
+pub fn run(from: Source, mut s: Session) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let feed = tx.clone();
-    let addr = addr.to_string();
-    std::thread::spawn(move || listen(addr, feed));
+    std::thread::spawn(move || match from {
+        Source::Skimmer(addr) => listen(addr, feed),
+        Source::File(p, skip) => {
+            if let Err(e) = play(&p, skip, feed.clone()) {
+                let _ = feed.send(In::Note(format!("{e:#}")));
+                std::thread::park();
+            }
+        }
+    });
     let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let _raw = if full { Some(RawKeys::new()?) } else { None };
     if full {

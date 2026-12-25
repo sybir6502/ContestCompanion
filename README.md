@@ -60,6 +60,9 @@ The log is saved after every contact (`~/.local/share/contest-companion/`, or
 `--log`), with a Cabrillo file next to it. Look through its header before sending it
 in. SP DX needs `--exchange` with your province, ARRL DX with your power.
 
+To practise, `--replay words.jsonl --skip 30` plays the words of a recording from its
+30th minute at normal speed. Nobody answers there, and the log is a separate one.
+
 When the output is not a terminal, `live` only prints the list now and then.
 
 Most contests put anybody who uses a skimmer in the assisted (unlimited)

@@ -171,6 +171,7 @@ tylko operator; log i Cabrillo zapisują się po każdej łączności.
 * Gdy stacja robi łączność z kimś innym, program czeka na `TU`, `TEST` albo `CQ`.
 * Sprawdzone testami i próbą na terminalu ze słowami z nagrania. **Z prawdziwą
   łącznością jeszcze nie:** opóźnienie (ok. 1,5 s dekoder + 1 s ciszy) może być za duże.
+* `--replay slowa.jsonl --skip MIN`: ćwiczenie na nagraniu, nikt tam nie odpowiada.
 * Nagłówek Cabrillo jest uproszczony, przed wysłaniem logu trzeba go przejrzeć.
 
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
