@@ -1,0 +1,29 @@
+# Rules of 2025 with the dates of 2026, checked 2026-12-25, from Europe:
+# https://www.darc.de/der-club/referate/conteste/wae-dx-contest/en/wae-rules/
+# Contacts only: the program knows nothing of QTCs, and they are a large part
+# of the points.
+name = "Worked All Europe DX CW, from Europe, without QTCs"
+cabrillo = "DARC-WAEDC-CW" # from contestcalendar.com
+warning = "No QTCs here: log and count them elsewhere"
+send = "serial"
+segments = [[3500, 3570], [7000, 7040], [14000, 14060], [21000, 21450], [28000, 29700]]
+multipliers_per_band = true
+multiplier_weight = { "80m" = 4, "40m" = 3, "20m" = 2, "15m" = 2, "10m" = 2 }
+
+[[exchange]]
+when = { own_continent = true }
+receive = "nothing"
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+points = 1
+
+[[multipliers]]
+when = { country = ["K", "VE", "VK", "ZL", "ZS", "JA", "BY", "PY", "UA9"] }
+count = "call area"
+
+[[multipliers]]
+when = { not_country = ["K", "VE", "VK", "ZL", "ZS", "JA", "BY", "PY", "UA9"] }
+count = "dxcc country"

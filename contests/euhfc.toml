@@ -1,0 +1,24 @@
+# Rules of 2026-06-30, checked 2026-12-25:
+# https://euhf.s5cc.eu/rules/euhfc_rules_latest.pdf
+# At most ten changes of band and mode in a clock hour, which the program does
+# not count.
+name = "European HF Championship"
+cabrillo = "EUHFC" # from contestcalendar.com
+start = "12:00"
+minutes = 720
+multipliers_per_band = true
+
+[[exchange]]
+when = { own_continent = false }
+receive = "nothing"
+
+# Of the operator's first licence: 82 is 1982.
+[[exchange]]
+receive = "year"
+
+[[points]]
+points = 1
+
+[[multipliers]]
+count = "exchange"
+label = "year"

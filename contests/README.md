@@ -27,6 +27,9 @@ contest: work out the points of a few contacts by hand and compare.
 | `start`, `minutes` | of contests of a few hours: UTC (`"08:30"`) and length. Leave both out for a weekend |
 | `part` | a station can be worked again after this many minutes (TTC: 15) |
 | `segments` | where contacts count, in kHz: `[[3510, 3560], [7010, 7040]]`. Without it: all contest bands |
+| `send` | `"serial"`: we send a number, where `[[exchange]]` does not tell it |
+| `multiplier_weight` | how many times a multiplier counts, by band: `{ "80m" = 4, "40m" = 3 }` |
+| `warning` | shown all the time, for what the operator must not forget |
 | `moves_on` | `true`: who called CQ has to leave the frequency after the contact |
 
 Put these before the first `[[...]]`.
@@ -38,6 +41,7 @@ The first one that fits a station counts. `receive` is one of:
 * `"serial"`: a number, another one in every contact
 * `"cq zone"`, `"itu zone"`
 * `"dok"`: a DOK or `NM`
+* `"year"`: two digits, the year of the first licence
 * `"itu zone or society"`: IARU HF. `[societies]` has the societies by country,
   `officials` in `[lists]` what else may be sent
 * the name of a list of yours, for states, counties and the like:
@@ -61,7 +65,7 @@ Again the first that fits. The last one has no `when`: it is for all the rest.
 ## `[[multipliers]]`
 
 All that fit count. `count` is `"cq zone"`, `"itu zone"`, `"country"` (DXCC and WAE),
-`"dxcc country"`, `"prefix"` (as in WPX), `"call"`, `"exchange"` or `"society"`.
+`"dxcc country"`, `"prefix"` (as in WPX), `"call area"` (country and digit: `SM3`, `K1`), `"call"`, `"exchange"` or `"society"`.
 `label` is put in front of it on the screen, `except` lists what is none
 (`["NM"]`).
 

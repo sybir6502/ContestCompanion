@@ -1,0 +1,26 @@
+# Rules of 2026, checked 2026-12-25, for stations outside Scandinavia:
+# https://www.sactest.net/blog/scandinavian-activity-contest-2026-rules/
+# Contacts with others are allowed but nothing is said of points for them.
+name = "Scandinavian Activity Contest CW, from outside Scandinavia"
+cabrillo = "SAC-CW"
+send = "serial"
+segments = [[3510, 3560], [7000, 7040], [14000, 14060], [21000, 21070], [28000, 28070]]
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["JW", "JW/B", "JX", "LA", "OH", "OH0", "OJ0", "OX", "OY", "OZ", "SM", "TF"] }
+receive = "serial"
+
+[[exchange]]
+receive = "nothing"
+
+# Greenland is not in Europe.
+[[points]]
+when = { country = ["OX"], bands = ["80m", "40m"] }
+points = 3
+
+[[points]]
+points = 1
+
+[[multipliers]]
+count = "call area"

@@ -17,10 +17,22 @@ Contests it knows, as seen from Europe:
 | `ninea` | 9A DX | ITU zone, from Croatia the county |
 | `xmas` | DARC Christmas contest, 26 December | from Germany the DOK or `NM`, else a number |
 | `ttc` | Tuesday's Telegraphy Contest | number |
+| `sac` | Scandinavian Activity Contest CW, from outside Scandinavia | number |
+| `lzdx` | LZ DX | ITU zone, from Bulgaria the district |
+| `okom` | OK/OM DX CW | from OK and OM the county, else a number |
+| `rdxc` | Russian DX | from Russia the oblast, else a number |
+| `hadx` | Hungarian DX, **for practice only** | from Hungary the county, else a number |
+| `euhfc` | European HF Championship | year of the first licence (`82`) |
+| `wae` | WAE DX CW, from Europe, **without QTCs** | number |
 
 The rules are in files, `contests/*.toml`, so a contest can be added or changed without
 programming: see [`contests/README.md`](contests/README.md).
 `contest-companion contests` lists all there are.
+
+The rules of the Hungarian DX contest allow the DX cluster but "any other human or
+automated assistance (eg. special software, AI etc.) is prohibited", so do not use the
+program on the air there. In WAE it knows contacts only; QTCs, a large part of the
+points, have to be logged elsewhere, and its log is not complete.
 
 Where we send neither a number nor our zone, say what: `--exchange`. Special DOKs
 (`25SCPO`) are not recognized by the program; type them in with `e`.

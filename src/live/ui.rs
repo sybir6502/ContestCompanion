@@ -115,7 +115,11 @@ impl Session<'_> {
         let mut state = TableState::new().with_selected(self.selected());
         let w = [1, 7, 9, 8, 5, 4, 4].map(Constraint::Length).into_iter().chain([Constraint::Min(8)]);
         let head = Row::new(["", "kHz", "call", "signal", "exch", "", "/min", "new"]).dark_gray();
-        f.render_stateful_widget(Table::new(rows, w).header(head).block(block("Stations", working.is_none())), area, &mut state);
+        let mut frame = block("Stations", working.is_none());
+        if let Some(w) = self.su.contest.warning() {
+            frame = frame.title_bottom(Line::from(format!(" {w} ")).red().bold());
+        }
+        f.render_stateful_widget(Table::new(rows, w).header(head).block(frame), area, &mut state);
     }
 
     fn draw_contact(&self, f: &mut Frame, area: Rect, now: f64) {

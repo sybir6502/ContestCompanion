@@ -245,7 +245,17 @@ zawodów niesprawdzone.
 | średnia | 93% | 94% | 95% |
 | słaba | 82% | 87% | 78% |
 
-Dalej w kolejce: SAC, LZ DX, OK-OM DX, HA DX, RDXC, EUHFC, WAE (QTC trzeba dopisać w kodzie).
+2026-12-25 doszły też SAC, LZ DX, OK/OM DX, Russian DX, HA DX, EUHFC i WAE, z regulaminów
+na stronach organizatorów (adresy i daty w plikach). Punkty i mnożniki policzone ręcznie
+są w teście `contests_of_neighbours`. Z prawdziwych zawodów nie ma żadnego nagrania.
+
+* **HA DX tylko do ćwiczeń:** regulamin pozwala na klaster, ale zabrania innej
+  automatycznej pomocy („special software, AI”). Program pokazuje ostrzeżenie.
+* **WAE bez QTC:** program ich nie odczytuje, nie zapisuje i nie liczy. To osobna praca.
+* **RDXC:** regulamin nie wymienia prefiksów; przyjęte UA, UA9, UA2 i R1FJ, bez RI1AN.
+* **LZ DX:** stacje LZ nie nadają strefy, więc ich strefa nie jest liczona jako mnożnik.
+* **EUHFC:** najwyżej 10 zmian pasma i emisji na godzinę, program tego nie liczy.
+* Stacje /MM nie są nigdzie liczone (w OK/OM, HA i RDXC dają punkty bez mnożnika).
 
 ## Do zrobienia
 

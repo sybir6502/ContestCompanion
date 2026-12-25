@@ -297,7 +297,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 let Some(f) = su.contest.field(me, p) else { continue };
                 let x = match f {
                     Field::Serial => String::new(), // below
-                    Field::Code(_) | Field::Dok => r.pick(&f.examples()).to_string(),
+                    Field::Code(_) | Field::Dok | Field::Year => r.pick(&f.examples()).to_string(),
                     _ => su.contest.guess(me, c, p).unwrap_or_default(),
                 };
                 if c != mycall {
@@ -397,7 +397,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 }
                 if confirmed && (q.state == State::Done || o.kind == "goes on without us") {
                     end = match (q.state == State::Done, q.exchange()) {
-                        (true, Some(x)) if x == s.exch.trim_start_matches('0') => "logged right",
+                        (true, Some(x)) if x.trim_start_matches('0') == s.exch.trim_start_matches('0') => "logged right",
                         (true, Some(_)) if q.doubtful => "logged with a wrong exchange, but marked",
                         (true, Some(_)) => "logged with a wrong exchange",
                         (true, None) => "logged without an exchange",

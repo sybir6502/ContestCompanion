@@ -1,0 +1,47 @@
+# Rules of 2027, checked 2026-12-25: https://www.rdxc.org/rules_eng, the
+# oblasts are from https://www.rdxc.org/info. The rules name no prefixes of
+# "Russian stations": here European and Asiatic Russia, Kaliningrad and Franz
+# Josef Land. RI1AN in the Antarctic counts as one too, but not here.
+name = "Russian DX"
+cabrillo = "RDXC"
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["UA", "UA9", "UA2", "R1FJ"] }
+receive = "oblast"
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+when = { country = ["UA", "UA9", "UA2", "R1FJ"] }
+points = 10
+
+[[points]]
+when = { own_country = true }
+points = 2
+
+[[points]]
+when = { own_continent = true }
+points = 3
+
+[[points]]
+points = 5
+
+[[multipliers]]
+count = "country"
+
+[[multipliers]]
+when = { country = ["UA", "UA9", "UA2", "R1FJ"] }
+count = "exchange"
+label = "oblast"
+
+[lists]
+oblast = [
+    "SP", "LO", "KO", "KL", "AR", "NO", "VO", "NV", "PS", "MU", "KA", "MA", "MO", "OR", "LP", "TV",
+    "VR", "SM", "YR", "KS", "TL", "TB", "RA", "NN", "IV", "VL", "KU", "KG", "BR", "BO", "VG", "SA",
+    "PE", "SR", "UL", "KI", "TA", "MR", "MD", "UD", "CU", "KR", "KC", "ST", "KM", "SO", "RK", "RO",
+    "CN", "IN", "SE", "AO", "DA", "KB", "AD", "DO", "HE", "LU", "ZP", "CB", "SV", "PM", "TO", "HM",
+    "YN", "TN", "OM", "NS", "KN", "OB", "KE", "BA", "AL", "GA", "KK", "HK", "EA", "SL", "MG", "AM",
+    "CK", "PK", "BU", "YA", "IR", "ZK", "HA", "TU", "KT", "FJ", "AN",
+]

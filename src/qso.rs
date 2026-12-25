@@ -381,7 +381,7 @@ impl Qso {
         // Longer words first: "28 2 8", "2 28"; then pieces, "2 8" but not
         // "8 8", which is 8 sent twice.
         let long = v.iter().filter(|t| t.len() >= 2).find_map(|t| one(t));
-        let pieces = || (num && v.len() >= 2 && v[0].len() + v[1].len() <= 4 && v[0] != v[1]).then(|| one(&v[..2].concat())).flatten();
+        let pieces = || (num && v.len() >= 2 && v[0].len() + v[1].len() <= 4 && (v[0] != v[1] || self.field == Field::Year)).then(|| one(&v[..2].concat())).flatten();
         if let Some(x) = long.or_else(pieces).or_else(|| v.iter().find_map(|t| one(t))) {
             self.got = Some(x);
         }
@@ -526,5 +526,18 @@ mod tests {
         assert_eq!(got("SQ5TK 5NN 25SCPO"), None);
         let mut q = Qso::new("SQ5TK", "DL1A", "17", Field::Dok, None);
         assert!(q.type_exchange("25SCPO") && q.exchange() == Some("25SCPO"));
+    }
+
+    #[test]
+    fn years() {
+        let got = |text: &str| {
+            let mut q = Qso::new("SQ5TK", "DL1A", "82", Field::Year, None);
+            q.over(&text.split(' ').collect::<Vec<_>>());
+            q.exchange().map(String::from)
+        };
+        assert_eq!(got("SQ5TK 5NN 76").as_deref(), Some("76"));
+        assert_eq!(got("SQ5TK 5NN T5 T5").as_deref(), Some("05"));
+        assert_eq!(got("SQ5TK 5NN 8 8").as_deref(), Some("88"));
+        assert_eq!(got("SQ5TK 5NN 7"), None);
     }
 }

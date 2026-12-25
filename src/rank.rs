@@ -115,7 +115,7 @@ pub fn rank(stations: &[Station], log: &Log, cty: &Cty, outlook: &Outlook, now: 
             log.contest.field(&log.me, p)?;
             let points = log.contest.points(&log.me, &s.call, p, s.exch.as_deref(), b, now);
             let new_mults = log.new_mults(s.freq_hz, &s.call, p, s.exch.as_deref());
-            let gain = points as f64 + mv * new_mults.len() as f64;
+            let gain = points as f64 + mv * (new_mults.len() as u32 * log.contest.mult_weight(b)) as f64;
             let (h, c) = (there(s, now), chance(s));
             let time = T_TUNE + h * (c * T_QSO + (1.0 - c) * T_FAIL) + (1.0 - h) * T_NOBODY;
             let c = h * c;

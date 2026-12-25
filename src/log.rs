@@ -99,7 +99,7 @@ impl Log {
     }
 
     pub fn mult_count(&self) -> u32 {
-        self.mults.len() as u32
+        self.mults.iter().map(|m| self.contest.mult_weight(m.0)).sum()
     }
 
     pub fn score(&self) -> u32 {

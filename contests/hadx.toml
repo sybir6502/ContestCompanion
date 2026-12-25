@@ -1,0 +1,39 @@
+# Rules on the site on 2026-12-25 (contest of January 2027):
+# http://www.ha-dx.com/en/contest-rules
+name = "Hungarian DX"
+cabrillo = "HA-DX"
+warning = "Rules allow a cluster but no other automated help: practice only"
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["HA"] }
+receive = "county"
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+when = { country = ["HA"] }
+points = 10
+
+[[points]]
+when = { own_continent = true }
+points = 2
+
+[[points]]
+points = 5
+
+[[multipliers]]
+when = { not_country = ["HA"] }
+count = "country"
+
+[[multipliers]]
+when = { country = ["HA"] }
+count = "exchange"
+label = "county"
+
+[lists]
+county = [
+    "BN", "BA", "BE", "BO", "CS", "FE", "GY", "HB", "HE", "SZ", "KO", "NG", "PE", "SO", "SA", "TO",
+    "VA", "VE", "ZA", "BP",
+]

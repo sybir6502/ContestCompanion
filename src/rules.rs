@@ -24,6 +24,13 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("ninea", include_str!("../contests/ninea.toml")),
     ("xmas", include_str!("../contests/xmas.toml")),
     ("ttc", include_str!("../contests/ttc.toml")),
+    ("sac", include_str!("../contests/sac.toml")),
+    ("lzdx", include_str!("../contests/lzdx.toml")),
+    ("okom", include_str!("../contests/okom.toml")),
+    ("hadx", include_str!("../contests/hadx.toml")),
+    ("rdxc", include_str!("../contests/rdxc.toml")),
+    ("euhfc", include_str!("../contests/euhfc.toml")),
+    ("wae", include_str!("../contests/wae.toml")),
 ];
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -42,6 +49,13 @@ struct File {
     #[serde(default)]
     moves_on: bool,
     multipliers_per_band: bool,
+    /// By band: a new one counts this many times.
+    #[serde(default)]
+    multiplier_weight: BTreeMap<String, u32>,
+    /// What we send, if not what the exchange rules say of our own country.
+    send: Option<String>,
+    /// Shown all the time: what the operator has to know.
+    warning: Option<String>,
     exchange: Vec<Exchange>,
     points: Vec<Points>,
     #[serde(default)]
@@ -109,6 +123,9 @@ enum Count {
     Dxcc,
     #[serde(rename = "prefix")]
     Prefix,
+    /// A digit of the call in a country, as Scandinavian contests count.
+    #[serde(rename = "call area")]
+    CallArea,
     #[serde(rename = "call")]
     Call,
     #[serde(rename = "exchange")]
@@ -154,6 +171,8 @@ pub enum Field {
     Serial,
     /// DOK, the local branch of a DARC member, or NM: no member.
     Dok,
+    /// Two digits: year of the first licence.
+    Year,
     /// One of a list: states, counties.
     Code(&'static Vec<String>),
     /// ITU zone, or the society of a headquarters station.
@@ -199,6 +218,16 @@ pub fn wpx(call: &str) -> String {
     }
 }
 
+/// Country and call area: SM3 for SK3W, LA0 for LA/G3XYZ, OZ1 for OZ150A.
+fn call_area(call: &str, p: &Place) -> String {
+    let parts: Vec<&str> = call.split('/').filter(|p| !p.is_empty()).collect();
+    let digit = |s: &str| s.chars().find(char::is_ascii_digit);
+    // SM5XYZ/3 is in area 3. The first character of 7S3A is no area.
+    let moved = parts.iter().skip(1).filter(|p| p.len() == 1).find_map(|p| digit(p));
+    let own = crate::cty::where_it_is(&parts).get(1..).and_then(digit);
+    format!("{}{}", p.dxcc(), moved.or(own).unwrap_or('0'))
+}
+
 /// A number with the usual cut digits (T, O = 0, N = 9, A = 1, ...).
 /// E alone is no number: "E E" is how many operators say goodbye.
 pub fn number(w: &str) -> Option<u32> {
@@ -224,7 +253,7 @@ pub fn number(w: &str) -> Option<u32> {
 
 impl Field {
     pub fn is_number(self) -> bool {
-        matches!(self, Field::CqZone | Field::ItuZone | Field::Serial | Field::ZoneOrSociety(_))
+        matches!(self, Field::CqZone | Field::ItuZone | Field::Serial | Field::Year | Field::ZoneOrSociety(_))
     }
 
     /// Another one in every contact, or the same all the time.
@@ -237,6 +266,7 @@ impl Field {
         match self {
             Field::Code(l) => l.iter().map(String::as_str).collect(),
             Field::Dok => vec!["D23", "F07", "K44", "S59", "V10", "Z90", "I02", "NM"],
+            Field::Year => vec!["82", "76", "05", "19", "99", "68", "11"],
             _ => vec!["28", "8", "45"],
         }
     }
@@ -268,6 +298,7 @@ impl Field {
             Field::Serial => number(w).filter(|n| (1..=9999).contains(n)).map(|n| n.to_string()),
             Field::Code(l) => l.iter().find(|x| *x == w).cloned(),
             Field::Dok => dok(w),
+            Field::Year => number(w).filter(|_| w.len() == 2).map(|n| format!("{n:02}")),
             // UBA would be a number too.
             Field::ZoneOrSociety(s) => s.officials.iter().chain(s.by_country.values().flatten()).find(|x| *x == w).cloned().or_else(|| zone(90)),
         }
@@ -392,6 +423,11 @@ impl Rules {
         for [a, b] in &f.segments {
             ensure!(a < b && band(a * 1e3).is_some() && band(a * 1e3) == band(b * 1e3), "segment [{a}, {b}]: from, to in kHz, within one contest band");
         }
+        ensure!(f.send.as_deref().is_none_or(|s| s == "serial"), "send: \"serial\", or leave it out");
+        if let Some(b) = f.multiplier_weight.keys().find(|b| BANDS.iter().all(|x| x.0 != *b)) {
+            bail!("multiplier_weight: band {b:?}: one of {}", BANDS.map(|b| b.0).join(", "));
+        }
+        ensure!(f.multiplier_weight.is_empty() || f.multipliers_per_band, "multiplier_weight needs multipliers_per_band = true");
         let mut bonus = Vec::new();
         for b in &f.bonus {
             let at = |s: &str| week(s).with_context(|| format!("bonus {s:?}: write it as \"Sat 23:00\""));
@@ -413,8 +449,9 @@ impl Rules {
                 "cq zone" => Field::CqZone,
                 "itu zone" => Field::ItuZone,
                 "dok" => Field::Dok,
+                "year" => Field::Year,
                 "itu zone or society" => Field::ZoneOrSociety(Societies { by_country, officials: lists.get("officials").map_or(&[], Vec::as_slice) }),
-                n => Field::Code(lists.get(n).with_context(|| format!("receive = {n:?}: not a list in [lists], nor one of serial, cq zone, itu zone, dok, itu zone or society, nothing"))?),
+                n => Field::Code(lists.get(n).with_context(|| format!("receive = {n:?}: not a list in [lists], nor one of serial, cq zone, itu zone, dok, year, itu zone or society, nothing"))?),
             }))
         };
         let fields = f.exchange.iter().map(|x| field(&x.receive)).collect::<Result<Vec<_>>>()?;
@@ -488,6 +525,9 @@ impl Contest {
         let r = Rules::parse(&id, &text).with_context(|| format!("contest {id}, {from}"))?;
         let bad = r.unknown(cty);
         ensure!(bad.is_empty(), "contest {id}, {from}: no such country in cty.dat: {} (its main prefix is needed, as DL for Germany)", bad.join(", "));
+        if let Some(w) = &r.f.warning {
+            eprintln!("{}: {w}", r.f.name);
+        }
         // Only a missing hint, no reason to stop.
         let far: Vec<&str> = r.fields.iter().filter_map(|f| match f { Some(Field::ZoneOrSociety(s)) => Some(s.by_country.keys()), _ => None }).flatten().filter(|c| !cty.has(c)).map(String::as_str).collect();
         if !far.is_empty() {
@@ -523,7 +563,7 @@ impl Contest {
 
     /// Whether we send a serial number.
     pub fn numbers(self, me: &Place) -> bool {
-        self.field(me, me) == Some(Field::Serial)
+        self.0.f.send.is_some() || self.field(me, me) == Some(Field::Serial)
     }
 
     /// Whether everybody sends a serial number.
@@ -598,6 +638,15 @@ impl Contest {
         self.0.f.multipliers_per_band
     }
 
+    /// How many times a multiplier counts on this band.
+    pub fn mult_weight(self, band: usize) -> u32 {
+        self.0.f.multiplier_weight.get(BANDS[band].0).copied().unwrap_or(1)
+    }
+
+    pub fn warning(self) -> Option<&'static str> {
+        self.0.f.warning.as_deref()
+    }
+
     /// Whether a contact on this frequency counts.
     pub fn allows(self, hz: f64) -> bool {
         let s = &self.0.f.segments;
@@ -615,6 +664,7 @@ impl Contest {
                 Count::Country => p.entity.clone(),
                 Count::Dxcc => p.dxcc().to_string(),
                 Count::Prefix => wpx(call),
+                Count::CallArea => call_area(call, p),
                 Count::Call => call.to_string(),
                 Count::Exchange => exch?.to_string(),
                 Count::Society => exch.map(String::from).or_else(|| self.guess(me, call, p)).unwrap_or_else(|| call.to_string()),
@@ -799,5 +849,77 @@ mod tests {
         assert_eq!(id("wpx").unwrap(), "wpx");
         assert!(id("clubb").unwrap_err().contains("club, "));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const MORE: &str = "\
+Sweden: 14: 18: EU: 61.2: -14.57: -1.0: SM:\n    7S,SA,SI,SK,SM;\n\
+Norway: 14: 18: EU: 61.0: -9.0: -1.0: LA:\n    LA,LB;\n\
+Denmark: 14: 18: EU: 56.0: -10.0: -1.0: OZ:\n    5P,OZ;\n\
+Aland Islands: 15: 18: EU: 60.13: -20.37: -2.0: OH0:\n    OF0,OH0;\n\
+Greenland: 40: 5: NA: 74.0: 42.78: 3.0: OX:\n    OX,XP;\n\
+Bulgaria: 20: 28: EU: 42.83: -25.08: -2.0: LZ:\n    LZ;\n\
+Czech Republic: 15: 28: EU: 50.0: -16.0: -1.0: OK:\n    OK,OL;\n\
+Slovak Republic: 15: 28: EU: 49.0: -20.0: -1.0: OM:\n    OM;\n\
+Hungary: 15: 28: EU: 47.12: -19.28: -1.0: HA:\n    HA,HG;\n";
+
+    /// Points and multipliers worked out by hand from the rules.
+    #[test]
+    fn contests_of_neighbours() {
+        let c = Cty::parse(&format!("{SAMPLE}{MORE}"));
+        let at = |s: &str| c.lookup(s).unwrap_or_else(|| panic!("{s}"));
+        let me = at("SQ5TK");
+        // Points on 40 and on 20 m, and multipliers; nothing if it does not count.
+        let of = |k: &str, call: &str, x: &str| {
+            let k = Contest::built_in(k);
+            let x = k.field(me, at(call))?.parse(x).unwrap_or_else(|| panic!("{call} {x}"));
+            let n = |b| k.points(me, call, at(call), Some(&x), b, 0.0);
+            Some((n(2), n(3), k.mults(me, call, at(call), Some(&x)).join(", ")))
+        };
+        let is = |k: &str, call: &str, x: &str, low: u32, high: u32, m: &str| assert_eq!(of(k, call, x), Some((low, high, m.to_string())), "{k} {call}");
+        for (call, m) in [("SK3W", "SM3"), ("7S3A", "SM3"), ("SI3X", "SM3"), ("LA/G3XYZ", "LA0"), ("OZ150A", "OZ1"), ("5P1A", "OZ1"), ("OH0Z", "OH00"), ("SM5XYZ/3", "SM3")] {
+            is("sac", call, "117", 1, 1, m);
+        }
+        is("sac", "OX3LX", "117", 3, 1, "OX3");
+        assert_eq!(of("sac", "DL1A", "117"), None);
+
+        is("lzdx", "LZ1A", "SF", 10, 10, "district SF");
+        is("lzdx", "SP4Z", "28", 1, 1, "zone 28");
+        is("lzdx", "K1A", "8", 3, 3, "zone 8");
+
+        is("okom", "OK1A", "APA", 10, 10, "OK, county APA");
+        is("okom", "OM3A", "BAA", 10, 10, "OM, county BAA");
+        is("okom", "SP4Z", "5", 1, 1, "SP");
+        is("okom", "DL1A", "5", 3, 3, "DL");
+        is("okom", "JA1A", "5", 5, 5, "JA");
+
+        is("hadx", "HA8A", "BE", 10, 10, "county BE");
+        is("hadx", "SP4Z", "5", 2, 2, "SP");
+        is("hadx", "JA1A", "5", 5, 5, "JA");
+
+        is("rdxc", "UA1A", "SP", 10, 10, "UA, oblast SP");
+        is("rdxc", "UA9CT", "SV", 10, 10, "UA9, oblast SV");
+        is("rdxc", "SP4Z", "5", 2, 2, "SP");
+        is("rdxc", "DL1A", "5", 3, 3, "DL");
+        is("rdxc", "K1A", "5", 5, 5, "K");
+
+        is("euhfc", "SP4Z", "82", 1, 1, "year 82");
+        is("euhfc", "DL1A", "T5", 1, 1, "year 05");
+        assert_eq!(of("euhfc", "K1A", "82"), None);
+
+        is("wae", "K1A", "5", 1, 1, "K1");
+        is("wae", "UA0A", "5", 1, 1, "UA90");
+        is("wae", "OX3LX", "5", 1, 1, "OX");
+        assert_eq!(of("wae", "DL1A", "5"), None);
+        let k = Contest::built_in("wae");
+        assert_eq!([1, 2, 3, 5].map(|b| k.mult_weight(b)), [4, 3, 2, 2]);
+        assert!(!k.allows(1_820e3) && k.allows(3_520e3) && !k.allows(7_045e3));
+
+        // What we send: numbers, but a zone in LZ DX and a year in EUHFC.
+        for (k, n) in [("sac", true), ("lzdx", false), ("okom", true), ("hadx", true), ("rdxc", true), ("euhfc", false), ("wae", true)] {
+            assert_eq!(Contest::built_in(k).numbers(me), n, "{k}");
+        }
+        assert_eq!(Contest::built_in("lzdx").guess(me, "SQ5TK", me).as_deref(), Some("28"));
+        assert_eq!(Field::Year.parse("5"), None);
+        assert!(Contest::built_in("hadx").warning().is_some());
     }
 }

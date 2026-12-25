@@ -1,0 +1,40 @@
+# Rules of 2026, checked 2026-12-25: https://lzdx.bfra.bg/rulesen.html
+# There is no 160 m. CW segments are not given.
+name = "LZ DX (Bulgarian DX)"
+cabrillo = "LZ-DX" # from contestcalendar.com
+segments = [[3500, 3800], [7000, 7200], [14000, 14350], [21000, 21450], [28000, 29700]]
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["LZ"] }
+receive = "district"
+
+[[exchange]]
+receive = "itu zone"
+
+[[points]]
+when = { country = ["LZ"] }
+points = 10
+
+[[points]]
+when = { own_continent = false }
+points = 3
+
+[[points]]
+points = 1
+
+[[multipliers]]
+when = { country = ["LZ"] }
+count = "exchange"
+label = "district"
+
+# LZ stations send no zone, so theirs is not counted here.
+[[multipliers]]
+when = { not_country = ["LZ"] }
+count = "itu zone"
+
+[lists]
+district = [
+    "BU", "BL", "VN", "VT", "VD", "VR", "GA", "DO", "KA", "KD", "LV", "MN", "PA", "PK", "PL", "PD",
+    "RZ", "RS", "SS", "SL", "SM", "SF", "SO", "SZ", "TA", "HA", "SN", "YA",
+]
