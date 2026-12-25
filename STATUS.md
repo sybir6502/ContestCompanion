@@ -187,7 +187,8 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 
 1. **Kto prowadzi na częstotliwości:** 24% łączności przepada, bo program nie
    zna tam stacji.
-2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach): sprawdzian odczytu
+2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach, skimmer podaje wtedy słowa
+   na porcie 7373 dla `live`; próba 25.12 udana): sprawdzian odczytu
    numerów kolejnych; wzorcem są jawne logi ze spcwc.pl.
 3. Próg pewności numeru (90%) i założenia z `serial.rs` dopasować po TTC.
 4. **Próba `live` z operatorem** w prawdziwych zawodach albo na sucho.

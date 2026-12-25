@@ -19,7 +19,7 @@ pub struct Word {
     /// Confidence of the least certain character.
     pub conf: f32,
     pub text: String,
-    /// How long after its end it was handed out [s].
+    /// About how long after its end on the air it was handed out [s].
     pub late: f64,
 }
 
@@ -59,10 +59,14 @@ struct Line {
 pub fn parse(line: &str) -> Result<Event> {
     let l: Line = serde_json::from_str(line).with_context(|| format!("not a line of skimmer words: {line:?}"))?;
     Ok(match l.word {
-        Some(text) => Event::Word(Word { t: l.t, channel: l.ch, freq_hz: l.hz, snr_db: l.snr, conf: l.conf.unwrap_or(1.0), text, late: l.late.unwrap_or(1.0) }),
+        Some(text) => Event::Word(Word { t: l.t, channel: l.ch, freq_hz: l.hz, snr_db: l.snr, conf: l.conf.unwrap_or(1.0), text, late: DECODER + l.late.unwrap_or(0.3) }),
         None => Event::Time(l.t),
     })
 }
+
+/// The decoder needs this long to write a word; the skimmer's "late" counts
+/// from then. Together the median is 1.5 s.
+const DECODER: f64 = 1.2;
 
 fn events(r: impl BufRead) -> impl Iterator<Item = Result<Event>> {
     r.lines().map(|l| parse(&l?))
@@ -90,6 +94,7 @@ mod tests {
         let w = parse(r#"{"t":1797689180.25,"ch":17,"hz":7014020,"snr":32,"wpm":30,"conf":0.97,"late":0.90,"word":"5NN"}"#).unwrap();
         let Event::Word(w) = w else { panic!("{w:?}") };
         assert_eq!((w.t, w.channel, w.freq_hz, w.snr_db, w.conf, w.text.as_str()), (1797689180.25, 17, 7_014_020.0, 32.0, 0.97, "5NN"));
+        assert!((w.late - 2.1).abs() < 1e-6);
         assert_eq!(parse(r#"{"t":5.00}"#).unwrap(), Event::Time(5.0));
         assert!(parse("DX de SQ5TK").is_err());
     }
