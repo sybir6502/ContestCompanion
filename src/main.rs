@@ -62,8 +62,11 @@ struct SimArgs {
     /// Seconds before a station that did not answer is called again
     #[arg(long, default_value_t = 300.0)]
     pause: f64,
+    /// Seconds of silence on the frequency before giving up
+    #[arg(long, default_value_t = 10.0)]
+    quiet: f64,
     /// Seconds to wait for a station to call before giving up
-    #[arg(long, default_value_t = 25.0)]
+    #[arg(long, default_value_t = 45.0)]
     wait: f64,
     /// Runs per way of choosing, each with other luck
     #[arg(long, default_value_t = 20)]
@@ -170,7 +173,7 @@ fn main() -> Result<()> {
             Ok(out.flush()?)
         }
         Cmd::Simulate(a) => {
-            let p = sim::Plan { tries: a.tries, pause: a.pause, wait: a.wait, runs: a.runs, log: a.log, stations: a.stations };
+            let p = sim::Plan { tries: a.tries, pause: a.pause, quiet: a.quiet, wait: a.wait, runs: a.runs, log: a.log, stations: a.stations };
             sim::simulate(feed::file(&a.file)?, &a.rbn, &a.common.setup()?, &p, &mut std::io::stdout().lock())
         }
     }

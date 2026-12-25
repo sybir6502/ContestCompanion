@@ -18,7 +18,8 @@ use std::path::Path;
 pub struct Plan {
     pub tries: u32,
     pub pause: f64,
-    /// Give up when the station has not called for this long [s].
+    /// Give up after this much silence, and after this long in all [s].
+    pub quiet: f64,
     pub wait: f64,
     pub runs: u64,
     pub log: bool,
@@ -43,6 +44,8 @@ struct Opening {
 struct World {
     stations: HashMap<String, Vec<Opening>>,
     truth: HashMap<String, String>,
+    /// When something was sent, by frequency in steps of BIN.
+    active: HashMap<i64, Vec<f64>>,
     start: f64,
     end: f64,
 }
@@ -65,6 +68,11 @@ const DELAY: f64 = 1.5;
 const SILENT: f64 = 40.0;
 /// A station more than this off the expected frequency is another one [Hz].
 const SAME_HZ: f64 = 150.0;
+
+const BIN: f64 = 50.0;
+fn bin(hz: f64) -> i64 {
+    (hz / BIN).floor() as i64
+}
 
 /// Spots by call: (time, frequency in Hz). Only calls two skimmers agree on.
 fn load_rbn(path: &Path) -> Result<HashMap<String, Vec<(f64, f64)>>> {
@@ -156,8 +164,6 @@ impl World {
             }
         }
         toks.sort_by(|a, b| a.end.total_cmp(&b.end));
-        const BIN: f64 = 50.0;
-        let bin = |f: f64| (f / BIN).floor() as i64;
         let mut bins: HashMap<i64, Vec<usize>> = HashMap::new();
         for (i, k) in toks.iter().enumerate() {
             bins.entry(bin(k.freq_hz)).or_default().push(i);
@@ -215,7 +221,29 @@ impl World {
             }
         }
         let (start, end) = (words.first().map_or(0.0, |w| w.t), words.last().map_or(0.0, |w| w.t));
-        World { stations, truth, start, end }
+        let mut active: HashMap<i64, Vec<f64>> = HashMap::new();
+        for k in toks.iter().filter(|k| k.text.len() >= 2 && !copy::noise(&k.text)) {
+            active.entry(bin(k.freq_hz)).or_default().push(k.end);
+        }
+        World { stations, truth, active, start, end }
+    }
+
+    /// When an operator who came to `freq_hz` at `t` gives up: after
+    /// `quiet` seconds without a signal, or `long` seconds in all.
+    fn leaves(&self, freq_hz: f64, t: f64, quiet: f64, long: f64) -> f64 {
+        let mut v: Vec<f64> = (bin(freq_hz - 75.0)..=bin(freq_hz + 75.0))
+            .filter_map(|b| self.active.get(&b))
+            .flat_map(|v| v[v.partition_point(|x| *x <= t)..].iter().copied().take_while(|x| *x < t + long))
+            .collect();
+        v.sort_by(f64::total_cmp);
+        let mut last = t;
+        for x in v {
+            if x - last > quiet {
+                break;
+            }
+            last = x;
+        }
+        (last + quiet).min(t + long)
     }
 
     /// What the decoder makes of the exchange, the n-th time it is sent
@@ -321,7 +349,7 @@ impl Sim<'_> {
         }
     }
 
-    fn run(&self, words: &[Word]) -> Tally {
+    fn run(&self, words: &[Word], split: &[Vec<String>]) -> Tally {
         let (w, su) = (self.world, self.su);
         let mut heard = copy::Copy::new(su.contest, self.me.clone(), &su.cty);
         // What the program believes, and what stands after checking.
@@ -337,7 +365,7 @@ impl Sim<'_> {
                 let end = x.t - DELAY;
                 heard.tick(x.t);
                 if !sending.iter().any(|s| end > s.0 && end < s.1 + 0.5) {
-                    heard.feed(x);
+                    heard.feed_split(x, split[i].iter().cloned());
                 }
                 i += 1;
             }
@@ -359,10 +387,11 @@ impl Sim<'_> {
             freq_hz = c.station.freq_hz;
             let mut done = false;
             for _ in 0..self.plan.tries {
+                let leave = w.leaves(freq_hz, t, self.plan.quiet, self.plan.wait);
                 let open = w.stations.get(&call).and_then(|v| {
                     v[v.partition_point(|o| o.t < t)..].iter().find(|o| (o.freq_hz - freq_hz).abs() < SAME_HZ)
                 });
-                let Some(op) = open.filter(|o| o.t - t < self.plan.wait) else {
+                let Some(op) = open.filter(|o| o.t < leave) else {
                     y.not_there += 1;
                     if self.plan.log {
                         let v = w.stations.get(&call);
@@ -377,8 +406,8 @@ impl Sim<'_> {
                         };
                         y.lines.push(format!("{} {:8.2} {call:<10} not there: last heard {:.0} s ago; {why}", log::utc_hms(t), freq_hz / 1e3, t - c.station.last_heard));
                     }
-                    y.time[1] += self.plan.wait;
-                    t += self.plan.wait;
+                    y.time[1] += leave - t;
+                    t = leave;
                     break;
                 };
                 y.time[1] += op.t - t;
@@ -475,16 +504,26 @@ pub fn simulate(events: impl Iterator<Item = Result<Event>>, rbn: &Path, su: &Se
             heard.tick(w.t);
             heard.feed(w);
             if w.t >= next {
-                next += 20.0;
+                next += 7.0;
                 for s in heard.stations(w.t) {
-                    let real = world.stations.get(&s.call).is_some_and(|v| v.iter().any(|o| o.t > w.t && o.t < w.t + SILENT && (o.freq_hz - s.freq_hz).abs() < SAME_HZ));
+                    // Time to its next listening after we could be there.
+                    let wait = world
+                        .stations
+                        .get(&s.call)
+                        .and_then(|v| v.iter().find(|o| o.t > w.t + MOVE && (o.freq_hz - s.freq_hz).abs() < SAME_HZ))
+                        .map_or(999.0, |o| (o.t - w.t).min(999.0));
                     let scp = calls::scp_known(&s.call) == Some(true);
-                    writeln!(f, "{:.0} {} {} {} {:.0} {:.0} {} {}", w.t - world.start, s.call, s.times, scp as u8, s.snr_db, w.t - s.last_heard, s.callers, real as u8)?;
+                    writeln!(
+                        f,
+                        "{:.0} {} {} {} {:.0} {:.1} {} {} {:.1} {wait:.1}",
+                        w.t - world.start, s.call, s.times, scp as u8, s.snr_db, w.t - s.last_heard, s.callers, s.reports.min(3), w.t - s.phase_t
+                    )?;
                 }
             }
         }
     }
 
+    let split: Vec<Vec<String>> = words.iter().map(|w| copy::split_report(&w.text)).collect();
     let jobs: Vec<Sim> = REACH
         .iter()
         .flat_map(|r| WAYS.iter().map(move |w| (*r, *w)))
@@ -501,7 +540,7 @@ pub fn simulate(events: impl Iterator<Item = Result<Event>>, rbn: &Path, su: &Se
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(j) = jobs.get(i) else { return v };
-                        v.push((i, j.run(&words)));
+                        v.push((i, j.run(&words, &split)));
                     }
                 })
             })
@@ -600,10 +639,11 @@ mod tests {
         let su = setup();
         let me = su.cty.lookup("SQ5TK").unwrap();
         let world = World::new(&words, &rbn, &su, me);
-        let plan = Plan { tries: 3, pause: 60.0, wait: 25.0, runs: 1, log: true, stations: None };
+        let plan = Plan { tries: 3, pause: 60.0, quiet: 25.0, wait: 25.0, runs: 1, log: true, stations: None };
+        let split: Vec<Vec<String>> = words.iter().map(|w| copy::split_report(&w.text)).collect();
         for way in WAYS {
             let sim = Sim { world: &world, su: &su, me, plan: &plan, way, reach: Reach { name: "", base: 0.999, by_snr: 0.0 }, seed: 1 };
-            let y = sim.run(&words);
+            let y = sim.run(&words, &split);
             assert_eq!((y.qsos, y.good, y.wrong_exch), (1, 1, 0), "{:?}", y.lines);
             assert!(y.score > 0);
         }

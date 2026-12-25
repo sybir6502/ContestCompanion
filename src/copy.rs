@@ -9,7 +9,7 @@ use crate::rank::Station;
 use crate::rules::Contest;
 use crate::feed::Word;
 use crate::calls::{as_callsign, scp_known, split_glued};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Words this close together belong to one transmission or its answer [s].
 const NEAR: f64 = 6.0;
@@ -37,6 +37,10 @@ struct Slot {
     /// Calls read right after CQ, TEST, TU or QRZ, not confirmed yet.
     maybe: Option<String>,
     runner_t: f64,
+    /// Reports read since the runner last called or sent TU, and when the
+    /// last of these was read.
+    reports: u32,
+    phase_t: f64,
     /// How many times the runner's call was read.
     runner_n: u32,
     /// Words since the runner's own call.
@@ -81,6 +85,7 @@ impl Slot {
         self.before_test = None;
         self.runner_t = t;
         self.runner_n = 1;
+        (self.reports, self.phase_t) = (0, t);
         self.since_runner = 0;
         self.last_was_runner = true;
         self.runner_sent = None;
@@ -94,7 +99,10 @@ pub struct Copy<'a> {
     contest: Contest,
     me: Place,
     cty: &'a Cty,
-    slots: HashMap<u64, Slot>,
+    /// In order, so that equal stations are always ranked alike.
+    slots: BTreeMap<u64, Slot>,
+    /// Channels in the middle of a number.
+    pending: BTreeSet<u64>,
     /// Exchanges read, by station.
     pub readings: HashMap<String, Vec<Reading>>,
 }
@@ -109,7 +117,7 @@ pub fn is_report(w: &str, prev: &str) -> bool {
 
 /// Dots and short bursts, as noise and the sidelobes of strong signals are
 /// read.
-fn noise(w: &str) -> bool {
+pub fn noise(w: &str) -> bool {
     w.chars().all(|c| matches!(c, 'E' | 'I' | 'S' | 'H' | 'T' | '5' | '?' | '*'))
 }
 /// Above this share of such words nothing on a channel is believed.
@@ -135,13 +143,18 @@ fn known(call: &str) -> bool {
 
 impl<'a> Copy<'a> {
     pub fn new(contest: Contest, me: Place, cty: &'a Cty) -> Copy<'a> {
-        Copy { contest, me, cty, slots: HashMap::new(), readings: HashMap::new() }
+        Copy { contest, me, cty, slots: BTreeMap::new(), pending: BTreeSet::new(), readings: HashMap::new() }
     }
 
     /// Take the next word; exchanges completed by it are returned (and kept).
     pub fn feed(&mut self, w: &Word) -> Vec<Reading> {
+        self.feed_split(w, split_report(&w.text))
+    }
+
+    /// The same with the word already taken apart, which is the slow part.
+    pub fn feed_split(&mut self, w: &Word, toks: impl IntoIterator<Item = String>) -> Vec<Reading> {
         let mut out = Vec::new();
-        for tok in split_report(&w.text) {
+        for tok in toks {
             out.extend(self.number(w, &tok));
             let whole = self.spelled(w.channel, &tok);
             self.token(w, whole.as_deref().unwrap_or(&tok));
@@ -178,7 +191,9 @@ impl<'a> Copy<'a> {
 
     /// Numbers that nothing was added to for a while are complete.
     pub fn tick(&mut self, now: f64) -> Vec<Reading> {
-        let ids: Vec<u64> = self.slots.iter().filter(|(_, s)| !s.part.is_empty()).map(|(id, _)| *id).collect();
+        let slots = &self.slots;
+        self.pending.retain(|id| slots.get(id).is_some_and(|s| !s.part.is_empty()));
+        let ids: Vec<u64> = self.pending.iter().copied().collect();
         let out: Vec<Reading> = ids.into_iter().filter_map(|id| self.complete(id, now, false)).collect();
         self.keep(&out);
         out
@@ -204,6 +219,7 @@ impl<'a> Copy<'a> {
         if s.part.is_empty() {
             if gap < NEAR && f.parse(tok).is_some() || (gap < NEAR && tok.len() == 1 && piece(tok)) {
                 s.part = tok.to_string();
+                self.pending.insert(w.channel);
                 s.part_conf = w.conf;
                 s.report.as_mut()?.2 = w.t;
             }
@@ -246,6 +262,7 @@ impl<'a> Copy<'a> {
             *s = Slot { freq_hz: w.freq_hz, snr_db: w.snr_db, since_call: 9, since_cq: 9, ..Slot::default() };
         }
         if matches!(tok, "CQ" | "TEST" | "QRZ" | "QRZ?" | "TU") {
+            (s.reports, s.phase_t) = (0, w.t);
             // "LZ4A TEST": the call has been sent already, and what comes
             // next is somebody calling LZ4A.
             let called = s.runner.is_some() && s.since_runner <= 2;
@@ -272,6 +289,8 @@ impl<'a> Copy<'a> {
             return None;
         }
         if is_report(tok, &s.prev[1]) {
+            s.reports += 1;
+            s.phase_t = w.t;
             let runner = s.runner.clone()?;
             // "DL1A 5NN 28": the runner answers DL1A. The next report
             // before the runner calls again is the answer of DL1A.
@@ -310,6 +329,7 @@ impl<'a> Copy<'a> {
             s.first_report = None;
             s.runner_t = w.t;
             s.runner_n += 1;
+            (s.reports, s.phase_t) = (0, w.t);
             s.since_runner = 0;
             s.maybe = None;
             s.before_test = None;
@@ -379,6 +399,8 @@ impl<'a> Copy<'a> {
                     snr_db: s.snr_db,
                     last_heard: s.runner_t,
                     times: s.runner_n,
+                    reports: s.reports,
+                    phase_t: s.phase_t,
                     callers: s.callers.iter().filter(|c| now - c.1 < 15.0).count() as u32,
                 })
             })
