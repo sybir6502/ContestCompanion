@@ -66,8 +66,9 @@ pub struct Mixer {
     freq_hz: Option<f64>,
     made_up: Option<f32>,
     sending: Vec<Cw>,
-    /// Output samples so far.
+    /// Output samples so far, and when the frequency was last changed.
     n: u64,
+    tuned: u64,
     /// Oscillator that brings the station to zero, last two averages of the
     /// input, receiver filter.
     phase: f64,
@@ -93,7 +94,7 @@ impl Mixer {
         let sum: f64 = taps.iter().sum();
         taps.iter_mut().for_each(|t| *t /= sum);
         let iq = iq.map(Iq::open).transpose()?;
-        Ok(Mixer { iq, freq_hz: None, made_up: None, sending: Vec::new(), n: 0, phase: 0.0, last: [0.0; 2], taps, line: vec![[0.0; 2]; N], level: 1e-4, seed: 1 })
+        Ok(Mixer { iq, freq_hz: None, made_up: None, sending: Vec::new(), n: 0, tuned: 0, phase: 0.0, last: [0.0; 2], taps, line: vec![[0.0; 2]; N], level: 1e-4, seed: 1 })
     }
 
     pub fn take(&mut self, c: Cmd) {
@@ -103,6 +104,7 @@ impl Mixer {
                 self.sending.clear();
                 self.freq_hz = to.map(|t| t.0);
                 self.level = 1e-4;
+                self.tuned = self.n;
                 if let (Some(q), Some((_, t))) = (&mut self.iq, to) {
                     q.seek(t);
                 }
@@ -184,6 +186,8 @@ impl Mixer {
             self.level = if mag > self.level { self.level + 0.02 * (mag - self.level) } else { (self.level * 0.99997).max(1e-6) };
             out *= 0.3 / self.level;
         }
+        // Fade in while the filter and the loudness settle: no click.
+        out *= ((n - self.tuned as f64 - 300.0) / 400.0).clamp(0.0, 1.0);
         let theirs: f64 = self.sending.iter().filter(|c| !c.ours).map(|c| Self::key(&c.marks, n)).sum();
         out += 0.3 * theirs * sin;
         // While we send, the receiver is silent.

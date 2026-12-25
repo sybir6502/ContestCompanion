@@ -197,7 +197,13 @@ impl<'a> Session<'a> {
         let st = self.copy.stations(now);
         self.running = st.len();
         self.list = rank::rank(&st, &self.log, self.cty(), &o, now);
+        // The station the operator listens to stays in sight while it runs.
+        if let Some(i) = self.list.iter().position(|c| Some(&c.station.call) == self.mark.as_ref()).filter(|i| *i > 8) {
+            self.list.swap(8, i);
+        }
         self.list.truncate(9);
+        let i = self.selected();
+        self.mark = self.list.get(i).map(|c| c.station.call.clone());
     }
 
     fn station(&self, now: f64) -> Option<Station> {
@@ -331,6 +337,7 @@ impl<'a> Session<'a> {
                     let i = if k.is_ascii_digit() { (k - b'1') as usize } else { self.selected() };
                     if let Some(c) = self.list.get(i) {
                         let s = c.station.clone();
+                        self.mark = Some(s.call.clone());
                         self.start(&s, now);
                     }
                 }
@@ -405,6 +412,15 @@ impl<'a> Session<'a> {
     /// hold on to the call.
     fn selected(&self) -> usize {
         self.list.iter().position(|c| Some(&c.station.call) == self.mark.as_ref()).unwrap_or(0)
+    }
+
+    /// The station to listen to, and whether it is being worked: the one of
+    /// the contact, else the one the arrows are on.
+    fn listening(&self) -> Option<(&str, f64, bool)> {
+        match &self.contact {
+            Some(c) => Some((&c.call, c.freq_hz, true)),
+            None => self.list.get(self.selected()).map(|c| (c.station.call.as_str(), c.station.freq_hz, false)),
+        }
     }
 
     fn select(&mut self, down: bool) {
@@ -579,15 +595,10 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
             Ok(In::Note(n)) => eprintln!("{n}"),
             Ok(In::Key(k)) => {
                 touched = true;
-                let at = |s: &Session| s.contact.as_ref().map(|c| (c.call.clone(), c.freq_hz));
-                let before = at(&s);
                 if !s.key(k, now)? {
                     return Ok(());
                 }
                 if let Some(p) = &mut practice {
-                    if at(&s) != before {
-                        p.tune(at(&s).map(|c| c.1), now);
-                    }
                     if let Some((say, until)) = s.out.take() {
                         p.sent(say, &s.text(say), s.wpm, now, until, || s.partner(now));
                     }
@@ -605,6 +616,9 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
                 drawn = Instant::now();
                 s.refresh(now);
                 term.draw(|f| s.draw(f, now))?;
+                if let Some(p) = &mut practice {
+                    p.listen(s.listening(), now);
+                }
             }
         } else if s.su.every > 0.0 && clock.is_some() && now >= next {
             next = now + s.su.every;
@@ -750,6 +764,26 @@ mod tests {
             a.hear("TU");
             a.key(b'l');
             assert_eq!(a.s.log.qsos[0].rcvd, "47");
+        });
+    }
+
+    #[test]
+    fn listens_to_the_marked_station() {
+        with("marked", |a| {
+            let at = |a: &Air| a.s.listening().map(|l| (l.0.to_string(), l.2));
+            assert_eq!(at(a), Some(("DL1A".into(), false)));
+            for w in "TEST 9A1A 9A1A TEST 9A1A 9A1A".split(' ') {
+                a.t += 0.8;
+                a.s.event(&Event::Word(Word { t: a.t, channel: 2, freq_hz: 7_030e3, snr_db: 45.0, conf: 1.0, text: w.into(), late: 0.5 }));
+            }
+            a.wait(2.0);
+            // Whatever the order now, the mark stays until it is moved.
+            assert_eq!((a.s.list.len(), at(a)), (2, Some(("DL1A".into(), false))));
+            let up = a.s.selected() == 1;
+            a.key(if up { UP } else { DOWN });
+            assert_eq!(at(a), Some(("9A1A".into(), false)));
+            a.key(b'\r');
+            assert_eq!(at(a), Some(("9A1A".into(), true)));
         });
     }
 
