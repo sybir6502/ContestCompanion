@@ -42,7 +42,7 @@ enum Cmd {
         /// Start this many minutes into the recording
         #[arg(long, default_value_t = 5.0, requires = "replay")]
         skip: f64,
-        /// The recording itself, to hear its stations (iq.cs16 with its .meta)
+        /// The recording itself, to hear its stations, with its .meta (default: iq.cs16 next to the words)
         #[arg(long, value_name = "PATH", requires = "replay")]
         iq: Option<PathBuf>,
         /// Practise without sound
@@ -184,6 +184,8 @@ fn main() -> Result<()> {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
             let path = log.map_or_else(|| live::log_path(su.contest, replay.is_some(), now), Ok)?;
+            let iq = iq.or_else(|| Some(replay.as_ref()?.with_file_name("iq.cs16")).filter(|p| p.exists()));
+            let silent = replay.is_some() && !mute && iq.is_none();
             let practice = if replay.is_some() {
                 let sound = if mute { None } else { Some(sound::play(iq.as_deref())?) };
                 Some(practice::Practice::new(now as u64, su.contest == rules::Contest::Ttc, sound))
@@ -191,7 +193,11 @@ fn main() -> Result<()> {
                 None
             };
             let from = replay.map_or(live::Source::Skimmer(skimmer), |p| live::Source::File(p, skip.max(0.0)));
-            live::run(from, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?, practice)
+            let mut session = live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?;
+            if silent {
+                session.note = "No recording of the band (--iq): stations are heard only once you call them".into();
+            }
+            live::run(from, session, practice)
         }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());

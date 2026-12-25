@@ -67,8 +67,8 @@ To practise, play a recording of the band at normal speed, here from its 30th mi
 contest-companion live --contest ttc --mycall SP5XYZ --replay words.jsonl --iq iq.cs16 --skip 30
 ```
 
-You hear the station that is highlighted, or picked, as it is on the recording (`--iq`; the `.meta` file has
-to be next to it). Once you press Enter to call it, it is replaced by a made-up one
+You hear the station that is highlighted, or picked, as it is on the recording (`--iq`, by default
+`iq.cs16` next to the words; its `.meta` file has to be there too). Once you press Enter to call it, it is replaced by a made-up one
 that answers you, asks back, errs and sometimes works somebody else first. Your own
 keying is heard too, at a lower pitch, and the program copies the answers with the
 delay and the errors of the real decoder. With `--contest ttc` the zones of the
