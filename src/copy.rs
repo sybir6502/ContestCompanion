@@ -1,0 +1,470 @@
+//! Reading contest contacts off the band: who runs on a frequency, who
+//! answers, and what each of them sends after the report.
+//!
+//! A running station repeats its exchange in every contact, so what it will
+//! send us can usually be read before we call it.
+
+use crate::cty::{Cty, Place};
+use crate::rank::Station;
+use crate::rules::Contest;
+use crate::feed::Word;
+use crate::calls::{as_callsign, scp_known, split_glued};
+use std::collections::HashMap;
+
+/// Words this close together belong to one transmission or its answer [s].
+const NEAR: f64 = 6.0;
+/// A run without its call for this long is over [s].
+const RUN_OVER: f64 = 240.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub t: f64,
+    pub freq_hz: f64,
+    pub call: String,
+    pub exch: String,
+    /// Lowest confidence of its characters.
+    pub conf: f32,
+    /// Sent by the running station (else by one that answered it).
+    pub runner: bool,
+}
+
+/// What is happening on one channel.
+#[derive(Default)]
+struct Slot {
+    freq_hz: f64,
+    snr_db: f32,
+    runner: Option<String>,
+    /// Calls read right after CQ, TEST, TU or QRZ, not confirmed yet.
+    maybe: Option<String>,
+    runner_t: f64,
+    /// Words since the runner's own call.
+    since_runner: u32,
+    /// Call read right before TEST, not confirmed yet.
+    before_test: Option<String>,
+    /// The last other callsign was read twice in a row.
+    twice: bool,
+    /// Last other callsign.
+    other: Option<(String, f64)>,
+    /// Words since the last callsign.
+    since_call: u32,
+    /// The last callsign was the runner's.
+    last_was_runner: bool,
+    /// Words since CQ, TEST, TU, QRZ.
+    since_cq: u32,
+    /// Report read, its exchange not yet: (sender, is it the runner, time).
+    report: Option<(String, bool, f64)>,
+    /// First pieces of a number sent with gaps in it ("2 8").
+    part: String,
+    part_conf: f32,
+    /// The runner has sent its exchange in this contact, at this time.
+    runner_sent: Option<f64>,
+    /// Reports since the runner last called: the first is the runner's,
+    /// even if it could not be told whom it was for.
+    first_report: Option<f64>,
+    /// The words before, the last one at the end.
+    prev: [String; 2],
+    /// A call sent with gaps between its characters, as far as it is read.
+    spelled: String,
+    /// Share of words that look like noise, over the last twenty or so.
+    noise: f32,
+    /// Calls that answered: (call, time).
+    callers: Vec<(String, f64)>,
+}
+
+impl Slot {
+    /// `call` runs on this frequency from now on.
+    fn own(&mut self, call: String, t: f64) {
+        self.runner = Some(call);
+        self.maybe = None;
+        self.before_test = None;
+        self.runner_t = t;
+        self.since_runner = 0;
+        self.last_was_runner = true;
+        self.runner_sent = None;
+        self.first_report = None;
+        self.other = None;
+        self.callers.clear();
+    }
+}
+
+pub struct Copy<'a> {
+    contest: Contest,
+    me: Place,
+    cty: &'a Cty,
+    slots: HashMap<u64, Slot>,
+    /// Exchanges read, by station.
+    pub readings: HashMap<String, Vec<Reading>>,
+}
+
+/// 5NN and what is usually read for it: N N run together is C, and the
+/// dots of the 5 get lost.
+const REPORTS: &[&str] = &["5NN", "599", "ENN", "5C", "HNN", "SNN", "5NT", "5NE", "5IN", "TNN", "5N9", "55N", "59N"];
+
+fn is_report(w: &str, prev: &str) -> bool {
+    REPORTS.contains(&w) || (matches!(w, "NN" | "C") && matches!(prev, "5" | "S" | "H" | "E"))
+}
+
+/// Dots and short bursts, as noise and the sidelobes of strong signals are
+/// read.
+fn noise(w: &str) -> bool {
+    w.chars().all(|c| matches!(c, 'E' | 'I' | 'S' | 'H' | 'T' | '5' | '?' | '*'))
+}
+/// Above this share of such words nothing on a channel is believed.
+const NOISE_MAX: f32 = 0.45;
+
+/// A callsign, or most of one.
+fn callish(w: &str) -> bool {
+    w.len() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// A piece of a number that may be joined with its neighbour. E alone is
+/// more often noise than a 5.
+fn piece(w: &str) -> bool {
+    w != "E" && w.chars().all(|c| crate::rules::number(&format!("0{c}")).is_some())
+}
+/// Pieces further apart than this are not one number [s].
+const PIECE_GAP: f64 = 1.5;
+
+/// Callsign that can be trusted with one reading.
+fn known(call: &str) -> bool {
+    scp_known(call) != Some(false)
+}
+
+impl<'a> Copy<'a> {
+    pub fn new(contest: Contest, me: Place, cty: &'a Cty) -> Copy<'a> {
+        Copy { contest, me, cty, slots: HashMap::new(), readings: HashMap::new() }
+    }
+
+    /// Take the next word; exchanges completed by it are returned (and kept).
+    pub fn feed(&mut self, w: &Word) -> Vec<Reading> {
+        let mut out = Vec::new();
+        for tok in split_report(&w.text) {
+            out.extend(self.number(w, &tok));
+            let whole = self.spelled(w.channel, &tok);
+            self.token(w, whole.as_deref().unwrap_or(&tok));
+            let s = self.slots.entry(w.channel).or_default();
+            s.noise += 0.08 * (noise(&tok) as u8 as f32 - s.noise);
+            s.prev = [std::mem::take(&mut s.prev[1]), tok];
+        }
+        self.keep(&out);
+        out
+    }
+
+    /// "R V 3 ZN" -> RV3ZN: a call in the database, sent with gaps.
+    fn spelled(&mut self, id: u64, tok: &str) -> Option<String> {
+        let s = self.slots.entry(id).or_default();
+        if tok.len() > 3 || !s.part.is_empty() || matches!(tok, "CQ" | "TU") || is_report(tok, &s.prev[1]) {
+            s.spelled.clear();
+            return None;
+        }
+        s.spelled += tok;
+        let n = s.spelled.len();
+        if n > 6 {
+            s.spelled.drain(..n - 6);
+        }
+        if tok.len() == n {
+            return None;
+        }
+        // The longest call the characters end with.
+        let call = (0..s.spelled.len().saturating_sub(3)).find_map(|i| {
+            let c = as_callsign(s.spelled.get(i..)?)?;
+            (scp_known(&c) == Some(true)).then_some(c)
+        })?;
+        Some(call)
+    }
+
+    /// Numbers that nothing was added to for a while are complete.
+    pub fn tick(&mut self, now: f64) -> Vec<Reading> {
+        let ids: Vec<u64> = self.slots.iter().filter(|(_, s)| !s.part.is_empty()).map(|(id, _)| *id).collect();
+        let out: Vec<Reading> = ids.into_iter().filter_map(|id| self.complete(id, now, false)).collect();
+        self.keep(&out);
+        out
+    }
+
+    fn keep(&mut self, r: &[Reading]) {
+        for r in r {
+            self.readings.entry(r.call.clone()).or_default().push(r.clone());
+        }
+    }
+
+    /// Collect the exchange after a report, `tok` being the next word.
+    fn number(&mut self, w: &Word, tok: &str) -> Option<Reading> {
+        let s = self.slots.get_mut(&w.channel)?;
+        let (call, _, t) = s.report.as_ref()?;
+        let gap = w.t - t;
+        let f = self.cty.lookup(call).and_then(|p| self.contest.field(&self.me, p))?;
+        if !f.is_number() {
+            s.part = f.parse(tok).filter(|_| gap < NEAR)?;
+            s.part_conf = w.conf;
+            return self.complete(w.channel, w.t, true);
+        }
+        if s.part.is_empty() {
+            if gap < NEAR && f.parse(tok).is_some() || (gap < NEAR && tok.len() == 1 && piece(tok)) {
+                s.part = tok.to_string();
+                s.part_conf = w.conf;
+                s.report.as_mut()?.2 = w.t;
+            }
+            return None;
+        }
+        let joined = format!("{}{tok}", s.part);
+        if gap < PIECE_GAP && piece(&s.part) && piece(tok) && (s.part.len() == 1 || tok.len() == 1) && f.parse(&joined).is_some() {
+            s.part = joined;
+            s.part_conf = s.part_conf.min(w.conf);
+            s.report.as_mut()?.2 = w.t;
+            return None;
+        }
+        self.complete(w.channel, w.t, true)
+    }
+
+    fn complete(&mut self, id: u64, now: f64, at_once: bool) -> Option<Reading> {
+        let s = self.slots.get_mut(&id)?;
+        if !at_once && s.report.as_ref().is_some_and(|r| now - r.2 < PIECE_GAP) {
+            return None;
+        }
+        let part = std::mem::take(&mut s.part);
+        let (call, runner, t) = s.report.take()?;
+        let f = self.contest.field(&self.me, self.cty.lookup(&call)?)?;
+        let exch = f.parse(&part)?;
+        if runner {
+            s.runner_sent = Some(t);
+            s.runner_t = t;
+        }
+        Some(Reading { t, freq_hz: s.freq_hz, call, exch, conf: s.part_conf, runner })
+    }
+
+    fn token(&mut self, w: &Word, tok: &str) -> Option<()> {
+        let s = self.slots.entry(w.channel).or_default();
+        s.freq_hz = w.freq_hz;
+        s.snr_db = w.snr_db;
+        s.since_call += 1;
+        s.since_cq += 1;
+        s.since_runner = s.since_runner.saturating_add(1);
+        if s.runner.is_some() && w.t - s.runner_t > RUN_OVER {
+            *s = Slot { freq_hz: w.freq_hz, snr_db: w.snr_db, since_call: 9, since_cq: 9, ..Slot::default() };
+        }
+        if matches!(tok, "CQ" | "TEST" | "QRZ" | "QRZ?" | "TU") {
+            // "LZ4A TEST": the call has been sent already, and what comes
+            // next is somebody calling LZ4A.
+            let called = s.runner.is_some() && s.since_runner <= 2;
+            s.since_cq = if called { 9 } else { 0 };
+            s.report = None;
+            // The same for a station not known yet: its call, twice, right
+            // before TEST.
+            if tok == "TEST"
+                && !called
+                && s.since_call <= 1
+                && s.noise <= NOISE_MAX
+                && let Some((c, _)) = s.other.clone()
+            {
+                if s.before_test.as_ref() == Some(&c) || (s.runner.is_none() && s.twice) {
+                    s.own(c, w.t);
+                } else {
+                    s.before_test = Some(c);
+                }
+            }
+            if tok != "TU" {
+                s.runner_sent = None;
+                s.first_report = None;
+            }
+            return None;
+        }
+        if is_report(tok, &s.prev[1]) {
+            let runner = s.runner.clone()?;
+            // "DL1A 5NN 28": the runner answers DL1A. The next report
+            // before the runner calls again is the answer of DL1A.
+            let first = s.first_report.is_none_or(|t| w.t - t > 2.5 * NEAR);
+            // "5 NN" is two words.
+            let two = !REPORTS.contains(&tok);
+            let before = &s.prev[if two { 0 } else { 1 }];
+            let answered = s.since_call <= 1 + two as u32 && !s.last_was_runner;
+            let repeated = s.runner_sent.is_some_and(|t| w.t - t < 1.0) && answered;
+            s.report = if s.noise > NOISE_MAX {
+                None
+            } else if first || repeated {
+                (answered || (callish(before) && *before != runner)).then_some((runner, true, w.t))
+            } else {
+                s.other.as_ref().map(|(c, _)| (c.clone(), false, w.t))
+            };
+            if first {
+                s.first_report = Some(w.t);
+            }
+            return None;
+        }
+        if s.report.is_some() && !s.part.is_empty() {
+            return None;
+        }
+        let call = as_callsign(tok)?;
+        if self.cty.lookup(&call).is_none() {
+            return None;
+        }
+        // Only the first call after CQ or TEST is the caller's own.
+        let after_cq = s.since_cq <= 2;
+        s.since_cq = 9;
+        s.since_call = 0;
+        s.report = None;
+        if s.runner.as_ref() == Some(&call) {
+            s.runner_sent = None;
+            s.first_report = None;
+            s.runner_t = w.t;
+            s.since_runner = 0;
+            s.maybe = None;
+            s.before_test = None;
+            s.last_was_runner = true;
+            return None;
+        }
+        s.last_was_runner = false;
+        // A5KV after 9A5KV on the same frequency: the same call, cut off.
+        if s.noise > NOISE_MAX || s.runner.as_ref().is_some_and(|r| r.len() > call.len() && r.contains(&call)) {
+            return None;
+        }
+        if after_cq {
+            // A new owner of the frequency: at once if the call is in the
+            // database and nobody runs here, else at the second reading.
+            if s.maybe.as_ref() == Some(&call) || (s.runner.is_none() && known(&call)) {
+                s.own(call, w.t);
+            } else {
+                s.maybe = Some(call);
+            }
+            return None;
+        }
+        if known(&call) {
+            if s.runner.is_some() && !s.callers.iter().any(|c| c.0 == call) {
+                s.callers.push((call.clone(), w.t));
+            }
+            s.twice = s.other.as_ref().is_some_and(|(c, t)| *c == call && w.t - t < NEAR);
+            s.other = Some((call, w.t));
+        }
+        None
+    }
+
+    /// The exchange of `call` as the running station sent it, if the
+    /// readings agree well enough: at least two, weighted by confidence.
+    pub fn majority(&self, call: &str) -> Option<String> {
+        let r: Vec<&Reading> = self.readings.get(call)?.iter().filter(|r| r.runner).collect();
+        let mut n: HashMap<&str, (usize, f32)> = HashMap::new();
+        for x in &r {
+            let e = n.entry(&x.exch).or_default();
+            e.0 += 1;
+            e.1 += x.conf * x.conf;
+        }
+        let total: f32 = n.values().map(|e| e.1).sum();
+        let (best, (k, w)) = n.into_iter().max_by(|a, b| a.1.1.total_cmp(&b.1.1).then_with(|| a.0.cmp(b.0)))?;
+        (k >= 2 && w >= 0.66 * total).then(|| best.to_string())
+    }
+
+    /// The exchange to expect of `call`. A single reading counts when the
+    /// country file says the same.
+    pub fn exchange(&self, call: &str) -> Option<String> {
+        self.majority(call).or_else(|| {
+            let g = self.contest.guess(self.cty.lookup(call)?)?;
+            self.readings.get(call)?.iter().any(|r| r.exch == g).then_some(g)
+        })
+    }
+
+    /// Stations running now.
+    pub fn stations(&self, now: f64) -> Vec<Station> {
+        let mut v: Vec<Station> = self
+            .slots
+            .values()
+            .filter_map(|s| {
+                let call = s.runner.clone().filter(|_| s.noise <= NOISE_MAX)?;
+                (now - s.runner_t < RUN_OVER).then(|| Station {
+                    exch: self.exchange(&call),
+                    call,
+                    freq_hz: s.freq_hz,
+                    snr_db: s.snr_db,
+                    last_heard: s.runner_t,
+                    callers: s.callers.iter().filter(|c| now - c.1 < 15.0).count() as u32,
+                })
+            })
+            .collect();
+        // The same station on two channels: the stronger one.
+        v.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
+        let mut seen = std::collections::HashSet::new();
+        v.retain(|s| seen.insert(s.call.clone()));
+        // A5KV on the frequency of 9A5KV is the same station, cut off.
+        let all: Vec<(String, f64)> = v.iter().map(|s| (s.call.clone(), s.freq_hz)).collect();
+        v.retain(|s| !all.iter().any(|(c, f)| c.len() > s.call.len() && c.contains(&s.call) && (f - s.freq_hz).abs() < 100.0));
+        v
+    }
+}
+
+/// Take a run-together word apart: "DL1A5NN28" -> DL1A 5NN 28.
+fn split_report(w: &str) -> Vec<String> {
+    split_glued(w)
+        .into_iter()
+        .flat_map(|w| {
+            for r in ["5NN", "599", "ENN", "5C"] {
+                if let Some(rest) = w.strip_prefix(r)
+                    && !rest.is_empty()
+                    && as_callsign(&w).is_none()
+                {
+                    return vec![r.to_string(), rest.to_string()];
+                }
+            }
+            vec![w]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cty::SAMPLE;
+
+    fn run(contest: Contest, text: &str) -> Vec<(String, String, bool)> {
+        let cty = Cty::parse(SAMPLE);
+        let mut c = Copy::new(contest, cty.lookup("SQ5TK").unwrap().clone(), &cty);
+        let mut out = Vec::new();
+        // "_" is a pause of one word.
+        for (i, w) in text.split(' ').enumerate().filter(|w| w.1 != "_") {
+            let w = Word { t: 1000.0 + i as f64 * 0.8, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into() };
+            out.extend(c.feed(&w));
+        }
+        out.extend(c.tick(1e9));
+        let out = out.into_iter().map(|r| (r.call, r.exch, r.runner)).collect();
+        out
+    }
+
+    fn r(call: &str, exch: &str, runner: bool) -> (String, String, bool) {
+        (call.into(), exch.into(), runner)
+    }
+
+    #[test]
+    fn both_sides_of_a_contact() {
+        assert_eq!(
+            run(Contest::Ninea, "CQ TEST DL1A DL1A SP4Z SP4Z 5NN 28 R 5NN 28 TU DL1A JA1A JA1A 5NN 28 5NN 45 TU"),
+            [r("DL1A", "28", true), r("SP4Z", "28", false), r("DL1A", "28", true), r("JA1A", "45", false)]
+        );
+    }
+
+    #[test]
+    fn croatian_county_and_glued_words() {
+        assert_eq!(run(Contest::Ninea, "TEST 9A1A 9A1A DL1A DL1A5NNZG 5NN28"), [r("9A1A", "ZG", true), r("DL1A", "28", false)]);
+    }
+
+    #[test]
+    fn as_the_decoder_really_reads_them() {
+        // From the recording of 2026-12-19: 5NN read as 5C, gaps in 28.
+        assert_eq!(run(Contest::Ninea, "TEST DL1A SP4Z 5C28 5 NN 2 8 E E TU DL1A"), [r("DL1A", "28", true), r("SP4Z", "28", false)]);
+        assert_eq!(run(Contest::Ninea, "TU DL1A TEST JA1AX* 5NN 28 _ _ _ TU DL1A"), [r("DL1A", "28", true)]);
+        assert_eq!(run(Contest::Ninea, "TEST DL1A SP4Z 5NN U D TU"), [r("DL1A", "28", true)]);
+        assert_eq!(run(Contest::Ttc, "TEST TTC DL1A TEST DL1A SP4Z ENN T A N TU"), [r("DL1A", "19", true)]);
+        // Noise after a number is not part of it.
+        assert_eq!(run(Contest::Ttc, "TEST TTC DL1A TEST DL1A SP4Z 5NN 4 6 E TU"), [r("DL1A", "46", true)]);
+    }
+
+    #[test]
+    fn the_call_before_test_owns_the_frequency() {
+        // LZ4A sends "LZ4A LZ4A TEST"; DL1A and JA1A call it, twice each.
+        assert_eq!(
+            run(Contest::Ninea, "SP4Z SP4Z TEST DL1A DL1A 5NN 28 TU SP4Z SP4Z TEST JA1A JA1A 5NN 28 _ TU SP4Z TEST"),
+            [r("SP4Z", "28", true), r("SP4Z", "28", true)]
+        );
+    }
+
+    #[test]
+    fn no_guess_without_a_runner() {
+        assert_eq!(run(Contest::Ninea, "SP4Z 5NN 28 TU"), []);
+    }
+}

@@ -1,0 +1,44 @@
+# ContestCompanion
+
+Listens to a CW contest through a skimmer and tells the operator whom to call
+next. The operator decides and starts every contact; the program does not
+transmit. Early work: it ranks stations and reads exchanges, but contacts
+cannot be logged in it yet. Progress and plans (in Polish): `STATUS.md`.
+
+It knows CQ WW, ARRL DX (from outside W/VE), SP DX (from Poland), 9A DX and
+Tuesday's Telegraphy Contest (TTC), as seen from Europe.
+
+## How it chooses
+
+Stations are sorted by expected gain per minute: QSO points, the value of new
+multipliers, signal strength, how long ago the station was heard, how many
+others call it. The exchange a station sends in its other contacts is read
+too, so it is often known before the call.
+
+## Use
+
+It needs the skimmer from <https://github.com/sybir6502/skimmer> with
+`--words-port`, the country file `cty.dat` (<https://www.country-files.com/>)
+and preferably `MASTER.SCP` (<https://www.supercheckpartial.com/>), both in
+`~/.config/contest-companion/`.
+
+```sh
+cargo build --release
+
+# live, the skimmer on this computer or another one
+skimmer decode --freq 7028 --decoder bayes --words-port 7373
+contest-companion live --contest ttc --mycall SP5XYZ --skimmer 127.0.0.1:7373
+
+# from a recording of the band
+skimmer words iq.cs16 > words.jsonl
+contest-companion report words.jsonl --contest ninea --mycall SP5XYZ
+```
+
+Most contests put anybody who uses a skimmer in the assisted (unlimited)
+category, and CQ WW and 9A DX require that a human starts every change of
+frequency, every call and every log entry.
+
+`tools/contacts.py` follows the contacts of a recorded contest step by step
+and counts how many the program would have managed.
+
+License: MIT.
