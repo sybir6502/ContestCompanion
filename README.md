@@ -2,7 +2,8 @@
 
 Listens to a CW contest through a skimmer and tells the operator whom to call
 next. The operator decides and starts every contact; the program does not
-transmit. Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
+transmit. It is also a contest simulator: practise on a recording of a real band
+([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
 It knows CQ WW, ARRL DX (from outside W/VE), SP DX (from Poland), 9A DX and
 Tuesday's Telegraphy Contest (TTC), as seen from Europe.
@@ -69,21 +70,45 @@ does without. Any number of operators can use one skimmer, each listening to ano
 station. `--skimmer` can be given several times, for instance one receiver per band:
 their stations come in one list, and each is heard through the receiver that hears it.
 
-To practise, play a recording of the band at normal speed, here from its 30th minute:
+When the output is not a terminal, `live` only prints the list now and then.
+
+## Contest simulator: practise on a recorded band
+
+Without a radio or a licence, at any time: the program plays a recording of a real
+contest at normal speed, and you work the stations in it. All it takes is a
+recording made with the skimmer, the files named under [Use](#use), a terminal and
+loudspeakers.
 
 ```sh
+# 1. record a band during a contest (with the .meta file: keep both)
+skimmer decode --freq 7028 --decoder bayes --record iq.cs16
+
+# 2. once per recording: write down what was sent in it
+skimmer words iq.cs16 > words.jsonl
+
+# 3. take part, here from the 30th minute
 contest-companion live --contest ttc --mycall SP5XYZ --replay words.jsonl --iq iq.cs16 --skip 30
 ```
 
-You hear the station that is highlighted, or picked, as it is on the recording (`--iq`, by default
-`iq.cs16` next to the words; its `.meta` file has to be there too). Once you press Enter to call it, it is replaced by a made-up one
-that answers you, asks back, errs and sometimes works somebody else first. Your own
-keying is heard too, at a lower pitch, and the program copies the answers with the
-delay and the errors of the real decoder. With `--contest ttc` the zones of the
-recording become serial numbers, but only on the screen. The log is a separate one.
-`--mute` is without sound; sound needs `aplay`.
+What happens then:
 
-When the output is not a terminal, `live` only prints the list now and then.
+* The list shows the stations calling at that moment of the recording. The one that is
+  highlighted is heard as it is on the band, with its noise, fading and neighbours.
+* Pick one and press Enter to call it. From here on a made-up station takes its place:
+  it answers you, asks back (`AGN`, `NR?`, a part of your call), errs and sometimes works
+  somebody else first. It sends at 25 to 32 words per minute.
+* Your own keying is heard too, at a lower pitch. The program copies the answers with
+  the delay and the errors of the real decoder, so its hints can be wrong, as in a contest.
+* The keys are those of [the section above](#working-a-contest-with-it). Every practice
+  run has a log of its own, apart from the real ones.
+
+Use the contest that was recorded. A recording of a contest with zones (CQ WW, 9A DX)
+also does for `--contest ttc`: the zones then become serial numbers, but only on the
+screen. `--iq` may be left out
+when the recording is called `iq.cs16` and lies next to the words. Sound needs `aplay`
+(Linux, package `alsa-utils`); `--mute` does without. Nothing is transmitted.
+
+## Rules
 
 Most contests put anybody who uses a skimmer in the assisted (unlimited)
 category, and CQ WW and 9A DX require that a human starts every change of
