@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Paragraph, Row, Table, TableState, Wrap};
 
 fn block<'a>(title: &'a str, active: bool) -> Block<'a> {
     let b = Block::bordered().border_type(BorderType::Rounded).title(format!(" {title} "));
@@ -96,9 +96,16 @@ impl Session<'_> {
                 None => row,
             }
         });
+        let dupes = self.dupes.iter().enumerate().map(|(i, s)| {
+            let row = Row::new(["".into(), format!("{:.1}", s.freq_hz / 1e3), s.call.clone(), format!("     {:3.0}", s.snr_db), "".into(), "".into(), "".into(), "DUPE".into()]).dark_gray();
+            if working.is_none() && self.list.len() + i == self.selected() { row.reversed() } else { row }
+        });
+        let rows = rows.chain(dupes);
+        // Scrolls to the marked one if they do not all fit.
+        let mut state = TableState::new().with_selected(self.selected());
         let w = [1, 7, 9, 8, 5, 4, 4].map(Constraint::Length).into_iter().chain([Constraint::Min(8)]);
         let head = Row::new(["", "kHz", "call", "signal", "exch", "", "/min", "new"]).dark_gray();
-        f.render_widget(Table::new(rows, w).header(head).block(block("Stations", working.is_none())), area);
+        f.render_stateful_widget(Table::new(rows, w).header(head).block(block("Stations", working.is_none())), area, &mut state);
     }
 
     fn draw_contact(&self, f: &mut Frame, area: Rect, now: f64) {

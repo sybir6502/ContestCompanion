@@ -57,6 +57,8 @@ sent. If you send something else, say so with `c` (call), `r` (report), `b` (bot
 back the last log entry. Set `--wpm` to your speed: while you send, what the skimmer
 hears is taken for your own signal.
 
+Stations in the log already stay at the end of the list, in grey and marked `DUPE`.
+
 The log is saved after every contact (`~/.local/share/contest-companion/`, or
 `--log`), with a Cabrillo file next to it. Look through its header before sending it
 in. SP DX needs `--exchange` with your province, ARRL DX with your power.

@@ -12,7 +12,7 @@ use crate::practice::{Partner, Practice};
 use crate::qso::{Qso, Reply, Say, State};
 use crate::rank::{self, Choice, Outlook, Station};
 use crate::report::Setup;
-use crate::rules::{Contest, Field};
+use crate::rules::{Contest, Field, band};
 use crate::serial::error_rate;
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
@@ -65,13 +65,15 @@ pub struct Session<'a> {
     exchange: Option<String>,
     wpm: f64,
     list: Vec<Choice>,
+    /// Running stations that are in the log already, by frequency.
+    dupes: Vec<Station>,
     running: usize,
     next_list: f64,
     contact: Option<Contact>,
     /// When the last contact was logged: a second Enter picks nobody.
     logged: f64,
     /// Where the arrow keys are.
-    mark: Option<String>,
+    mark: Option<Id>,
     typing: Option<Typing>,
     pub note: String,
     /// The stations we call are made up: what the recording has on their
@@ -79,6 +81,13 @@ pub struct Session<'a> {
     practice: bool,
     /// What we have just sent, and until when.
     out: Option<(Say, f64)>,
+}
+
+/// A station on the screen: its call and band.
+type Id = (String, Option<usize>);
+
+fn id(s: &Station) -> Id {
+    (s.call.clone(), band(s.freq_hz))
 }
 
 fn words(v: &[String]) -> Vec<&str> {
@@ -98,7 +107,7 @@ impl<'a> Session<'a> {
             log.load(&su.cty, &path)?;
         }
         let copy = Copy::new(su.contest, me, &su.cty);
-        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), dupes: Vec::new(), running: 0, next_list: 0.0, contact: None, logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
     }
 
     fn cty(&self) -> &'a Cty {
@@ -198,12 +207,18 @@ impl<'a> Session<'a> {
         self.running = st.len();
         self.list = rank::rank(&st, &self.log, self.cty(), &o, now);
         // The station the operator listens to stays in sight while it runs.
-        if let Some(i) = self.list.iter().position(|c| Some(&c.station.call) == self.mark.as_ref()).filter(|i| *i > 8) {
+        if let Some(i) = self.list.iter().position(|c| Some(id(&c.station)) == self.mark).filter(|i| *i > 8) {
             self.list.swap(8, i);
         }
         self.list.truncate(9);
-        let i = self.selected();
-        self.mark = self.list.get(i).map(|c| c.station.call.clone());
+        self.dupes = st.into_iter().filter(|s| self.su.contest.allows(s.freq_hz) && self.log.is_dupe(now, s.freq_hz, &s.call)).collect();
+        self.dupes.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+        self.mark = self.shown().get(self.selected()).map(|s| id(s));
+    }
+
+    /// The stations as they are on the screen, those in the log last.
+    fn shown(&self) -> Vec<&Station> {
+        self.list.iter().map(|c| &c.station).chain(&self.dupes).collect()
     }
 
     fn station(&self, now: f64) -> Option<Station> {
@@ -300,6 +315,7 @@ impl<'a> Session<'a> {
         self.note = format!("Logged: {} sent {} received {}", q.call, q.sent, q.rcvd);
         self.log.add(self.cty(), q);
         self.logged = now;
+        self.mark = None; // on to the best of the others
         self.contact = None;
         self.next_list = 0.0;
         self.save()
@@ -337,8 +353,10 @@ impl<'a> Session<'a> {
                     let i = if k.is_ascii_digit() { (k - b'1') as usize } else { self.selected() };
                     if let Some(c) = self.list.get(i) {
                         let s = c.station.clone();
-                        self.mark = Some(s.call.clone());
+                        self.mark = Some(id(&s));
                         self.start(&s, now);
+                    } else if let Some(s) = self.shown().get(i).filter(|_| !k.is_ascii_digit()).map(|s| s.call.clone()) {
+                        self.note = format!("DUPE: {s} is in the log already");
                     }
                 }
                 b'u' => {
@@ -393,7 +411,8 @@ impl<'a> Session<'a> {
                     self.note = format!("{s:?} cannot be its exchange");
                 }
             }
-            Some(Typing::Call(s)) => match self.copy.stations(now).iter().find(|x| x.call == s) {
+            // On the band where it still counts, if it is heard on two.
+            Some(Typing::Call(s)) => match self.copy.stations(now).iter().filter(|x| x.call == s).min_by_key(|x| self.log.is_dupe(now, x.freq_hz, &s)) {
                 Some(x) => {
                     if self.log.is_dupe(now, x.freq_hz, &s) {
                         self.contact = None;
@@ -411,7 +430,7 @@ impl<'a> Session<'a> {
     /// The station the arrows are on. The list moves under them, so they
     /// hold on to the call.
     fn selected(&self) -> usize {
-        self.list.iter().position(|c| Some(&c.station.call) == self.mark.as_ref()).unwrap_or(0)
+        self.shown().iter().position(|s| Some(id(s)) == self.mark).unwrap_or(0)
     }
 
     /// The station to listen to, and whether it is being worked: the one of
@@ -419,14 +438,14 @@ impl<'a> Session<'a> {
     fn listening(&self) -> Option<(&str, f64, bool)> {
         match &self.contact {
             Some(c) => Some((&c.call, c.freq_hz, true)),
-            None => self.list.get(self.selected()).map(|c| (c.station.call.as_str(), c.station.freq_hz, false)),
+            None => self.shown().get(self.selected()).map(|s| (s.call.as_str(), s.freq_hz, false)),
         }
     }
 
     fn select(&mut self, down: bool) {
         let i = self.selected();
-        let i = if down { (i + 1).min(self.list.len().saturating_sub(1)) } else { i.saturating_sub(1) };
-        self.mark = self.list.get(i).map(|c| c.station.call.clone());
+        let i = if down { (i + 1).min((self.list.len() + self.dupes.len()).saturating_sub(1)) } else { i.saturating_sub(1) };
+        self.mark = self.shown().get(i).map(|s| id(s));
     }
 }
 
@@ -712,6 +731,12 @@ mod tests {
             assert_eq!((q.call.as_str(), q.sent.as_str(), q.rcvd.as_str()), ("DL1A", "1", "46"));
             a.wait(2.0);
             assert!(a.s.list.is_empty() && a.s.path.exists());
+            // Still there, marked, to be listened to but not worked.
+            let line = a.screen(120).lines().find(|l| l.contains("DL1A") && l.contains("7020.0")).unwrap().to_string();
+            assert!(line.contains("DUPE"), "{line}");
+            assert_eq!(a.s.listening().unwrap().0, "DL1A");
+            a.key(b'\r');
+            assert!(a.s.contact.is_none() && a.s.note.starts_with("DUPE"));
             a.key(b'u');
             assert!(a.s.log.qsos.is_empty());
         });
