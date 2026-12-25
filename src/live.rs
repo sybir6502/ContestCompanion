@@ -725,7 +725,7 @@ pub enum Source {
 }
 
 /// On a terminal: the screen and the keys. Else only the list, now and then.
-pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut radio: Option<Radio>, rig: Option<(String, u32, rig::Plan)>) -> Result<()> {
+pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut radio: Option<Radio>, rig: Option<(String, rig::Kind, Option<u32>, rig::Plan)>) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let feed = tx.clone();
     match from {
@@ -751,10 +751,10 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
     let mut screen = if full { Some(Screen(ratatui::try_init()?)) } else { None };
     // It has to end before the screen does, with what it sends.
     let rig = match rig {
-        Some((path, baud, plan)) if full => {
+        Some((path, kind, baud, plan)) if full => {
             s.rig = Some(Linked { transmit: plan.transmit, mute: rig::is_skimmer(&path), up: false });
             let say = tx.clone();
-            Some(Rig::new(move || rig::connect(&path, baud), plan, move |x| drop(say.send(In::Rig(x)))))
+            Some(Rig::new(move || rig::connect(&path, kind, baud), plan, move |x| drop(say.send(In::Rig(x)))))
         }
         Some(_) => bail!("--rig needs a terminal: every transmission is a key press"),
         None => None,

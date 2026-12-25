@@ -10,8 +10,10 @@
 //! The commands are those of Hamlib's driver and have not been tried on a
 //! radio yet; what is written is read back before anything is sent.
 //!
-//! Or the Hermes Lite 2 that the skimmer receives with: the skimmer keys it
+//! Or an Icom IC-7300 (`icom.rs`), or the Hermes Lite 2 that the skimmer receives with: the skimmer keys it
 //! (its --tx-port). Not tried on the air either.
+
+mod icom;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{ErrorKind, Read, Write};
@@ -105,8 +107,24 @@ fn check(plan: &Plan, text: &str, f: f64) -> Result<()> {
 }
 
 /// The radio at `at`: a serial port, or HOST:PORT of a skimmer.
-pub fn connect(at: &str, baud: u32) -> Result<Box<dyn Radio>> {
-    if is_skimmer(at) { Ok(Box::new(Hl2::connect(at)?)) } else { Ok(Box::new(Cat { port: open(at, baud)? })) }
+pub fn connect(at: &str, kind: Kind, baud: Option<u32>) -> Result<Box<dyn Radio>> {
+    if is_skimmer(at) {
+        return Ok(Box::new(Hl2::connect(at)?));
+    }
+    Ok(match kind {
+        Kind::Ftx1 => Box::new(Cat { port: open(at, baud.unwrap_or(38400))? }),
+        // Found by its automatic setting on either kind of port.
+        Kind::Ic7300 => Box::new(icom::Icom::new(open(at, baud.unwrap_or(19200))?)),
+    })
+}
+
+/// Radios on a serial port.
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
+pub enum Kind {
+    /// Yaesu FTX-1
+    Ftx1,
+    /// Icom IC-7300
+    Ic7300,
 }
 
 pub fn is_skimmer(at: &str) -> bool {
@@ -707,7 +725,7 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = l.local_addr().unwrap().to_string();
         let (tx, rx) = mpsc::channel();
-        let r = Rig::new(move || connect(&at, 0), plan(true), move |s| drop(tx.send(s)));
+        let r = Rig::new(move || connect(&at, Kind::Ftx1, None), plan(true), move |s| drop(tx.send(s)));
         let (mut s, _) = l.accept().unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(s.try_clone().unwrap()).lines();

@@ -62,12 +62,15 @@ enum Cmd {
         /// Our speed: how long the program takes what it hears for our own signal
         #[arg(long, default_value_t = 28.0)]
         wpm: f64,
-        /// Serial port of a Yaesu FTX-1 (its CAT-1): picking a station tunes the radio. Or HOST:PORT of a skimmer's --tx-port: its Hermes Lite 2 sends
+        /// Serial port of the radio (FTX-1: its CAT-1): picking a station tunes it. Or HOST:PORT of a skimmer's --tx-port: its Hermes Lite 2 sends
         #[arg(long, value_name = "PORT", conflicts_with = "replay")]
         rig: Option<String>,
-        /// CAT-1 RATE as set in the radio
-        #[arg(long, default_value_t = 38400, requires = "rig")]
-        rig_baud: u32,
+        /// Which radio is on the serial port
+        #[arg(long, value_enum, default_value = "ftx1", requires = "rig")]
+        radio: rig::Kind,
+        /// Speed of the port as set in the radio (default: FTX-1 38400, IC-7300 19200)
+        #[arg(long, requires = "rig")]
+        rig_baud: Option<u32>,
         /// Added to the skimmer's frequencies when tuning [Hz]
         #[arg(long, default_value_t = 0.0, requires = "rig", allow_hyphen_values = true)]
         rig_offset: f64,
@@ -205,7 +208,7 @@ fn main() -> Result<()> {
             print!("{}", name.map_or_else(|| Ok(rules::list()), |n| rules::text(&n))?);
             Ok(())
         }
-        Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, rig, rig_baud, rig_offset, transmit, common } => {
+        Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, rig, radio: kind, rig_baud, rig_offset, transmit, common } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
             let path = log.map_or_else(|| live::log_path(su.contest, replay.is_some(), now), Ok)?;
@@ -237,7 +240,7 @@ fn main() -> Result<()> {
             let rig = rig.map(|path| {
                 let k = su.contest;
                 let plan = rig::Plan { offset: rig_offset, transmit, wpm: session.speed_for_radio(transmit), allows: Box::new(move |hz| k.allows(hz)) };
-                (path, rig_baud, plan)
+                (path, kind, rig_baud, plan)
             });
             live::run(from, session, practice, radio, rig)
         }

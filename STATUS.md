@@ -224,6 +224,12 @@ obsługi; oficjalnej instrukcji CAT nie udało się pobrać.
   obciążenie; (4) SWR anteny na każdym paśmie, dopiero potem antena.
 * Skimmer (`cat.rs`) czytał już z prawdziwego FTX-1 `FA` i `MD0`, więc te odczyty są pewne.
   Zapis i pamięć CW nie.
+* **IC-7300** (`rig/icom.rs`, `--radio ic7300`, 2026-12-25): komendy z tabeli CI-V w instrukcji
+  (kopia na manualslib.com). Tekst idzie komendą `17` (do 30 znaków), `17 FF` przerywa.
+  Podczas nadawania co 0,2 s czytany jest SWR (`15 12`), powyżej 3 stop. Sprawdzone tylko na
+  sztucznym radiu. Do sprawdzenia przy radiu: kolejność cyfr częstotliwości (przyjęta jak we
+  wszystkich Icomach), czy przyjmuje spację w tekście (tabela jej nie wymienia), czy przy
+  wyłączonym BK-IN słychać odsłuch.
 * **HL2** (`--rig HOST:PORT`, port `--tx-port` skimmera): te same klawisze, kluczuje skimmer,
   odsłuch robi program (500 Hz). Sprawdzone ze sztucznym HL2. Zabezpieczenia i kolejność
   prób: `STATUS.md` skimmera, „Nadawanie przez HL2”. Nic nie nadajemy, dopóki nie

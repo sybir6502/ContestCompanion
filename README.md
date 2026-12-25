@@ -1,7 +1,7 @@
 # ContestCompanion
 
 Listens to a CW contest through a skimmer and tells the operator whom to call
-next. The operator decides and starts every contact. It can tune a Yaesu FTX-1 and have
+next. The operator decides and starts every contact. It can tune a Yaesu FTX-1 or an Icom IC-7300 and have
 it send, one key press at a time ([below](#with-a-radio-yaesu-ftx-1)), or the Hermes Lite 2 of the skimmer. It is also a
 contest simulator: practise on a recording of a real band ([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
@@ -138,6 +138,25 @@ It refuses to send outside the bands of the contest, on the beacon frequencies, 
 is not in CW, has been turned away from the station or sends with its other receiver, and
 when memory 5 does not hold what is to be sent. A transmission that goes on 4 s longer than
 it should is stopped.
+
+### With an Icom IC-7300
+
+**Not tried on a radio yet either**; the commands are from the CI-V table of its manual.
+
+```sh
+contest-companion live --contest ttc --mycall SP5XYZ --radio ic7300 --rig /dev/ttyUSB0 [--transmit]
+```
+
+The keys and the refusals are the same as for the FTX-1. The radio takes the text directly, so its
+memories stay as they are. While it sends, the program watches its SWR meter and stops the
+transmission above 3; afterwards it shows the SWR. Speeds: 6 to 48 WPM.
+
+In the radio, under MENU → SET: *Connectors* → *USB SEND*, *USB Keying (CW)* and *USB Keying
+(RTTY)* `OFF`; *CI-V Address* `94h`; *CI-V Baud Rate* `Auto`, or say it with `--rig-baud`;
+*Function* → *Time-Out Timer (CI-V)* `3min`.
+
+Try it in the same order. With BK-IN **off** the radio does not transmit the text; whether
+it is then heard in the sidetone, the manual does not say.
 
 ### With the Hermes Lite 2 the skimmer receives with
 
