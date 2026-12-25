@@ -6,7 +6,7 @@ use crate::calls::scp_all;
 use crate::copy::{is_report, split_report};
 use crate::feed::Word;
 use crate::qso::Say;
-use crate::rules::number;
+use crate::rules::{Field, number};
 use crate::serial::length;
 use crate::sound::{Cmd, Heard, Radio};
 use std::collections::VecDeque;
@@ -72,10 +72,11 @@ impl Practice {
     }
 
     /// Our first call: from now on the station is made up. `exch` is what
-    /// it is likely to send; `serial`: a number, another in every contact.
+    /// it is likely to send; `field` is what kind of exchange that is.
     #[allow(clippy::too_many_arguments)]
-    fn make(&mut self, me: &str, call: &str, freq_hz: f64, snr_db: f32, exch: Option<String>, my_exch: &str, serial: bool) {
-        let exch = exch.unwrap_or_else(|| if serial { (5 + self.r.below(120)).to_string() } else { self.r.pick(&["ZG", "DU", "ST", "VZ", "OS", "SB"]).to_string() });
+    fn make(&mut self, me: &str, call: &str, freq_hz: f64, snr_db: f32, exch: Option<String>, my_exch: &str, field: Field) {
+        let serial = field.is_serial();
+        let exch = exch.unwrap_or_else(|| if serial { (5 + self.r.below(120)).to_string() } else { self.r.pick(field.examples()).to_string() });
         let pad = |x: &str| if serial { format!("{x:0>3}") } else { x.to_string() };
         let mut others: Vec<&'static str> = Vec::new();
         if !self.others.is_empty() {
@@ -89,7 +90,7 @@ impl Practice {
             others.push("DL1ABC");
         }
         // A few short strings per contact, only when practising.
-        let station = Station { me: me.to_string().leak(), call: call.to_string().leak(), exch: pad(&exch), my_exch: pad(my_exch), rival: None, others: others.leak(), has_us: false, serial };
+        let station = Station { me: me.to_string().leak(), call: call.to_string().leak(), exch: pad(&exch), my_exch: my_exch.to_string(), rival: None, others: others.leak(), has_us: false, serial };
         let ear = EARS[if snr_db > 25.0 { 1 } else if snr_db > 12.0 { 2 } else { 3 }];
         let wpm = 25.0 + 7.0 * self.r.next();
         self.fake = Some(Fake { station, freq_hz, snr_db, ear, wpm, confirmed: false, last: String::new(), repeats: 0, alone: None });
@@ -101,7 +102,7 @@ impl Practice {
     pub fn sent(&mut self, say: Say, text: &str, wpm: f64, now: f64, until: f64, contact: impl FnOnce() -> Option<Partner>) {
         if self.fake.is_none() {
             let Some(p) = contact() else { return };
-            self.make(&p.me, &p.call, p.freq_hz, p.snr_db, p.exch, &p.my_exch, p.serial);
+            self.make(&p.me, &p.call, p.freq_hz, p.snr_db, p.exch, &p.my_exch, p.field);
         }
         self.sound(Cmd::Send { text: text.into(), wpm, ours: true, after: 0.0 });
         let Some(f) = &mut self.fake else { return };
@@ -218,7 +219,7 @@ pub struct Partner {
     pub snr_db: f32,
     pub exch: Option<String>,
     pub my_exch: String,
-    pub serial: bool,
+    pub field: Field,
 }
 
 #[cfg(test)]
@@ -268,7 +269,7 @@ mod tests {
             let mut now = 100.0;
             for k in 0..10 {
                 let say = if p.fake.as_ref().is_some_and(|f| f.station.has_us) { Say::Report } else { Say::Call };
-                let partner = || Some(Partner { me: "SQ5TK".into(), call: "SP4Z".into(), freq_hz: 7e6, snr_db: 30.0, exch: Some("47".into()), my_exch: "1".into(), serial: true });
+                let partner = || Some(Partner { me: "SQ5TK".into(), call: "SP4Z".into(), freq_hz: 7e6, snr_db: 30.0, exch: Some("47".into()), my_exch: "001".into(), field: Field::Serial });
                 p.sent(say, "SQ5TK", 28.0, now, now + 2.0, partner);
                 assert!(k > 0 || p.poll(now + 2.0).is_empty(), "words before they were sent");
                 now += 25.0;

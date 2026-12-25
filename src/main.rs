@@ -189,7 +189,7 @@ fn main() -> Result<()> {
             let silent = replay.is_some() && !mute && iq.is_none();
             let practice = if replay.is_some() {
                 let sound = if mute { None } else { Some(sound::play(iq.map_or(sound::Band::None, sound::Band::File))?) };
-                Some(practice::Practice::new(now as u64, su.contest == rules::Contest::Ttc, sound))
+                Some(practice::Practice::new(now as u64, matches!(su.contest, rules::Contest::Ttc | rules::Contest::Wpx), sound))
             } else {
                 None
             };

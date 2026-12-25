@@ -122,10 +122,10 @@ fn words(v: &[String]) -> Vec<&str> {
 impl<'a> Session<'a> {
     pub fn new(su: &'a Setup, path: PathBuf, exchange: Option<String>, wpm: f64) -> Result<Session<'a>> {
         let me = su.cty.lookup(&su.mycall).with_context(|| format!("{}: country unknown", su.mycall))?.clone();
-        // What we send: a number in TTC, our zone, or what the operator says.
-        let exchange = exchange.map(|x| x.to_uppercase()).or_else(|| su.contest.guess(&me));
-        if exchange.is_none() && su.contest != Contest::Ttc {
-            bail!("say what we send after the report: --exchange (province, power)");
+        // What we send: a number, our zone, or what the operator says.
+        let exchange = exchange.map(|x| x.to_uppercase()).or_else(|| su.contest.guess(&su.mycall, &me));
+        if exchange.is_none() && !su.contest.numbers(&me) {
+            bail!("say what we send after the report: --exchange (province, power, DOK)");
         }
         let mut log = Log::new(su.contest, me.clone());
         if path.exists() {
@@ -152,6 +152,11 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// What the station we work sends.
+    fn field(&self) -> Option<Field> {
+        self.su.contest.field(&self.log.me, self.cty().lookup(&self.contact.as_ref()?.call)?)
+    }
+
     fn text(&self, say: Say) -> String {
         let (me, x) = (&self.su.mycall, self.my_code());
         match say {
@@ -160,7 +165,7 @@ impl<'a> Session<'a> {
             Say::Report => format!("5NN {x}"),
             Say::CallReport => format!("{me} 5NN {x}"),
             Say::Exchange => format!("{x} {x}"),
-            Say::AskExchange => "NR?".into(),
+            Say::AskExchange => self.field().map_or("NR?", Field::question).into(),
         }
     }
 
@@ -178,14 +183,13 @@ impl<'a> Session<'a> {
     /// The station we call, as a made-up one would begin.
     fn partner(&self, now: f64) -> Option<Partner> {
         let c = self.contact.as_ref()?;
-        let field = self.su.contest.field(&self.log.me, self.cty().lookup(&c.call)?)?;
-        let serial = field == Field::Serial;
+        let field = self.field()?;
         let exch = match self.copy.expects(&c.call, now) {
             Some(x) => Some(x.trim_start_matches('~').to_string()),
-            None => self.su.contest.guess(self.cty().lookup(&c.call)?),
+            None => self.su.contest.guess(&c.call, self.cty().lookup(&c.call)?),
         };
         let snr_db = self.station(now).map_or(25.0, |s| s.snr_db);
-        Some(Partner { me: self.su.mycall.clone(), call: c.call.clone(), freq_hz: c.freq_hz, snr_db, exch, my_exch: self.my_exchange(), serial })
+        Some(Partner { me: self.su.mycall.clone(), call: c.call.clone(), freq_hz: c.freq_hz, snr_db, exch, my_exch: self.exchange.clone().unwrap_or_else(|| format!("{:0>3}", self.my_exchange())), field })
     }
 
     /// A word on the frequency of the contact.
@@ -229,7 +233,7 @@ impl<'a> Session<'a> {
             return;
         }
         self.next_list = now + self.su.every.max(1.0);
-        let done = self.su.contest.minutes(now).map_or(0.0, |m| m / 60.0);
+        let done = self.su.contest.minutes(now).zip(self.su.contest.length()).map_or(0.0, |(m, long)| m / long);
         let o = Outlook { goal_points: self.su.goal_points, goal_mults: self.su.goal_mults, done };
         let st = self.stations(now);
         self.running = st.len();
@@ -296,12 +300,7 @@ impl<'a> Session<'a> {
             return;
         };
         let p = self.cty().lookup(&s.call);
-        let zones = p.map(|p| self.cty().zones(p)).unwrap_or_default();
-        let zones = match field {
-            Field::CqZone => zones.iter().map(|z| z.0.to_string()).collect(),
-            Field::ItuZone => zones.iter().map(|z| z.1.to_string()).collect(),
-            _ => Vec::new(),
-        };
+        let zones = p.map(|p| self.su.contest.allowed(self.cty(), &s.call, p)).unwrap_or_default();
         let mut qso = Qso::new(&self.su.mycall, &s.call, &self.my_exchange(), field, self.copy.exchange(&s.call)).allow(zones);
         if field == Field::Serial {
             qso = qso.numbers(self.copy.forecast(&s.call, now), error_rate(s.snr_db));

@@ -195,7 +195,7 @@ impl World {
             let mut n: BTreeMap<&str, usize> = BTreeMap::new();
             read.iter().for_each(|r| *n.entry(&r.exch).or_default() += 1);
             let best = n.iter().max_by_key(|e| *e.1).filter(|e| *e.1 >= 3 && *e.1 * 10 >= read.len() * 6).map(|e| e.0.to_string());
-            if let Some(g) = best.or_else(|| su.contest.guess(su.cty.lookup(call)?)) {
+            if let Some(g) = best.or_else(|| su.contest.guess(call, su.cty.lookup(call)?)) {
                 truth.insert(call.clone(), g);
             }
             let mut v: Vec<Opening> = Vec::new();
@@ -425,7 +425,8 @@ impl Sim<'_> {
                 let known = heard.exchange(&call);
                 // A zone its country does not have is a misreading.
                 let place = su.cty.lookup(&call);
-                let ok = |r: &String| place.is_none_or(|p| su.contest.plausible(&su.cty, p, r));
+                let allowed = place.map(|p| su.contest.allowed(&su.cty, &call, p)).unwrap_or_default();
+                let ok = |r: &String| allowed.is_empty() || allowed.contains(r);
                 let mut got = w.reading(&call, op.t, 0).filter(ok);
                 let mut n = 0;
                 while n < 2 && (got.is_none() && known.is_none() || n == 0 && got.is_some() && known.is_some() && got != known) {
@@ -436,7 +437,7 @@ impl Sim<'_> {
                 }
                 y.again += n as u32;
                 y.prefilled += got.is_none() as u32;
-                let rcvd = got.or(known).or_else(|| su.contest.guess(su.cty.lookup(&call)?)).unwrap_or_default();
+                let rcvd = got.or(known).or_else(|| su.contest.guess(&call, su.cty.lookup(&call)?)).unwrap_or_default();
                 sending.push((end - 1.0 - REPORT, end - 1.0));
                 y.time[2] += end - op.t;
                 t = end;

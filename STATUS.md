@@ -204,6 +204,36 @@ i filtrem pasmowym. Skimmery wspólne w sieci lokalnej.
   informacja „nadaję” dla skimmera, spoty z RBN/klastra jako zapas, strojenie
   i kluczowanie radia (FTX-1: dwa porty USB, CAT i CW).
 
+## Zawody w `rules.rs`
+
+2026-12-25 doszły DARC XMAS, CQ WPX CW i IARU HF, z oficjalnych regulaminów (XMAS
+i WPX z 2026 r., IARU w wersji 1.21). Wyniki `drill` dla TTC, 9A DX i CQ WW oraz `report`
+dla nagrania 9A DX są takie same jak przed zmianą. Na prawdziwym nagraniu tych
+zawodów niesprawdzone.
+
+* **XMAS:** mnożnikiem jest DOK i prefiks, na każdym paśmie. Regulamin nie mówi, co
+  to jest prefiks: przyjęty jak w WPX. `NM` nie jest mnożnikiem. O specjalnych DOK-ach
+  regulamin milczy: program ich nie odczytuje, operator może wpisać (`e`).
+* **XMAS:** kto wołał CQ, musi po łączności zmienić częstotliwość, więc po `TU` stacja
+  znika z listy (`moves_on`). Nagranie pokaże, czy ludzie się do tego stosują.
+  Limitu 20 zmian pasma program nie pilnuje.
+* **WPX:** numery do 6000. Powyżej 700 liczone z przybliżeniem (pomijane numery o innej
+  długości w kodzie, tylko 8 ostatnich odczytów stacji), żeby ekran się nie zacinał.
+* **IARU:** skróty towarzystw z listy na iaru.org, część niesprawdzona u źródła;
+  skrót spoza listy operator wpisuje sam. Kto jest stacją HQ: końcówka `HQ` albo NU1AW.
+* Nazwy w Cabrillo: CQ-WPX-CW ze strony zawodów, XMAS i IARU-HF z contestcalendar.com.
+  Ten sam spis podaje SPDX, a u nas jest SPDXC: do sprawdzenia przed SP DX.
+
+`drill`, SQ5TK, łączności dobrze w logu (reszta: także `QSOB4`):
+
+| odbiór | XMAS (1000) | IARU (1000) | WPX (150) |
+|---|---|---|---|
+| mocna stacja | 96% | 96% | 93% |
+| średnia | 93% | 94% | 95% |
+| słaba | 82% | 87% | 78% |
+
+Dalej w kolejce: SAC, LZ DX, OK-OM DX, HA DX, RDXC, EUHFC, WAE (z QTC, najtrudniejsze).
+
 ## Do zrobienia
 
 1. **Kto prowadzi na częstotliwości:** 24% łączności przepada, bo program nie

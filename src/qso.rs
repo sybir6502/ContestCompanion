@@ -138,7 +138,7 @@ impl Qso {
 
     /// The operator has heard it: nothing read changes it any more.
     pub fn type_exchange(&mut self, x: &str) -> bool {
-        let Some(x) = self.field.parse(x) else { return false };
+        let Some(x) = self.field.typed(x) else { return false };
         (self.known, self.got) = (Some(x.clone()), Some(x));
         (self.typed, self.doubtful) = (true, false);
         true
@@ -238,7 +238,7 @@ impl Qso {
         let has = |l: &[&str]| toks.iter().any(|t| l.contains(&t.as_str()));
         let again = has(&["AGN", "AGN?", "RPT", "RPT?"]);
         let question = toks.iter().any(|t| t.ends_with('?'));
-        let ask_nr = has(&["NR?", "NR", "ZONE?", "ZONE", "ITU?", "ITU", "EXCH?", "EXCH"]);
+        let ask_nr = has(&["NR?", "NR", "DOK?", "ZONE?", "ZONE", "ITU?", "ITU", "EXCH?", "EXCH"]);
         let ask_call = has(&["CL?", "CL", "CALL?", "CALL"]);
         let ended = has(&["TU", "CFM", "TEST", "CQ", "QRZ", "QRZ?"]) || toks.iter().any(|t| t.len() >= 4 && distance(t, &self.hiscall) <= 1);
 
@@ -367,7 +367,14 @@ impl Qso {
         }
         // The words from the first that can be a part of it on.
         let num = self.field.is_number();
-        let can = |t: &str| if num { t != "E" && crate::rules::number(t).is_some() } else { self.field.parse(t).is_some() };
+        let can = |t: &str| self.field.parse(t).is_some() || (num && t != "E" && crate::rules::number(t).is_some());
+        // "D 23", "D2 3", but not if all of it is there in one piece.
+        if !toks.iter().any(|t| self.field.parse(t).is_some())
+            && let Some(x) = (0..toks.len()).filter(|&i| self.field.begins(&toks[i])).flat_map(|i| (2..=3).map(move |n| (i, n))).find_map(|(i, n)| self.field.parse(&toks.get(i..i + n)?.concat()))
+        {
+            self.got = Some(x);
+            return;
+        }
         let v: Vec<&str> = toks.iter().map(String::as_str).filter(|t| !matches!(*t, "E" | "EE")).skip_while(|t| !can(t)).take_while(|t| can(t)).take(4).collect();
         let ok = |x: &String| self.allowed.is_empty() || self.allowed.contains(x);
         let one = |t: &str| self.field.parse(t).filter(ok);
@@ -498,5 +505,21 @@ mod tests {
         let mut q = qso();
         assert_eq!(says(&mut q, "SQ5TK QSOB4"), (Say::Nothing, true));
         assert_eq!(q.state, State::Dupe);
+    }
+
+    #[test]
+    fn doks() {
+        let got = |text: &str| {
+            let mut q = Qso::new("SQ5TK", "DL1A", "17", Field::Dok, None);
+            q.over(&text.split(' ').collect::<Vec<_>>());
+            q.exchange().map(String::from)
+        };
+        assert_eq!(got("SQ5TK 5NN D23").as_deref(), Some("D23"));
+        assert_eq!(got("SQ5TK 5NN D 23").as_deref(), Some("D23"));
+        assert_eq!(got("SQ5TK 5NN DT 1 DT1").as_deref(), Some("D01"));
+        assert_eq!(got("SQ5TK 5NN NM NM").as_deref(), Some("NM"));
+        assert_eq!(got("SQ5TK 5NN 25SCPO"), None);
+        let mut q = Qso::new("SQ5TK", "DL1A", "17", Field::Dok, None);
+        assert!(q.type_exchange("25SCPO") && q.exchange() == Some("25SCPO"));
     }
 }

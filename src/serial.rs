@@ -99,7 +99,10 @@ fn sent_forms(n: u32, pad: bool) -> Vec<(Vec<u8>, f64)> {
     let times = [(1, 0.6), (2, 0.33), (3, 0.07)];
     forms(n, pad).iter().flat_map(|(s, p)| times.map(|(k, q)| (elements(&vec![s.as_str(); k]), p * q))).collect()
 }
-const MAX: usize = 2500;
+/// The largest stations of a 48-hour contest come near this.
+const MAX: usize = 6000;
+/// Up to here everything is worked out exactly.
+const LARGE: usize = 700;
 static SENT: LazyLock<Vec<Vec<(Vec<u8>, f64)>>> = LazyLock::new(|| (0..=MAX as u32).map(|n| sent_forms(n, true)).collect());
 
 /// Probability that `sent` is read as `heard`, all ways of it together.
@@ -163,10 +166,25 @@ pub fn fit(words: &[&str], err: f64, max: usize, pad: bool) -> Arc<Vec<f64>> {
         .filter(|h| !h.0.is_empty())
         .collect();
     let of = |n: u32| -> f64 {
-        let fits = |v: &[(Vec<u8>, f64)]| v.iter().map(|(x, p)| p * heard.iter().map(|(h, w)| w * pair(x, h, err)).sum::<f64>()).sum();
+        // With thousands of numbers those much longer or shorter than what
+        // was heard (by more than a character) are not worth the time.
+        let near = |x: &[u8], h: &[u8]| max <= LARGE || x.len().abs_diff(h.len()) <= 8;
+        let fits = |v: &[(Vec<u8>, f64)]| v.iter().map(|(x, p)| p * heard.iter().filter(|(h, _)| near(x, h)).map(|(h, w)| w * pair(x, h, err)).sum::<f64>()).sum();
         if pad { fits(&SENT[n as usize]) } else { fits(&sent_forms(n, false)) }
     };
-    let v: Arc<Vec<f64>> = Arc::new((0..=max as u32).map(|n| if n == 0 { 0.0 } else { of(n) }).collect());
+    let mut v = vec![0.0; max + 1];
+    if max <= LARGE {
+        v.iter_mut().enumerate().skip(1).for_each(|(n, x)| *x = of(n as u32));
+    } else {
+        let part = v.len().div_ceil(8);
+        std::thread::scope(|s| {
+            for (k, c) in v.chunks_mut(part).enumerate() {
+                let of = &of;
+                s.spawn(move || c.iter_mut().enumerate().filter(|(i, _)| k + i > 0).for_each(|(i, x)| *x = of((k * part + i) as u32)));
+            }
+        });
+    }
+    let v = Arc::new(v);
     let mut seen = SEEN.lock().unwrap();
     if seen.len() > 20_000 {
         seen.clear();
@@ -189,12 +207,18 @@ impl Forecast {
         // Even the fastest make fewer than four contacts per minute.
         let (max, top) = match minutes {
             Some(m) if m <= 90.0 => (400, 5.0 + 4.0 * m.max(0.0)),
+            Some(m) if m <= 170.0 => (700, 5.0 + 4.0 * m),
             _ => (MAX, MAX as f64),
         };
         let one: Vec<f64> = (0..=max).map(|n| if n == 0 { 0.0 } else if n as f64 <= top { 1.0 } else { 0.01 }).collect();
         let mut f = Forecast { p: vec![one; RATES.len()] };
         f.scale();
         f
+    }
+
+    /// Whether the range is so wide that time matters.
+    pub fn wide(&self) -> bool {
+        self.p[0].len() > LARGE + 1
     }
 
     fn scale(&mut self) {
@@ -355,5 +379,26 @@ mod tests {
         let (n, p) = read(&["88", "88"]);
         assert!(n == 88 && p > 0.9, "{n} {p}");
         assert_eq!(read(&["8", "8"]).0, 8);
+    }
+
+    /// Large numbers, as on the second day of CQ WPX: read right, and soon
+    /// enough for a live contact.
+    #[test]
+    fn large_numbers() {
+        let mut f = Forecast::new(None);
+        f.hear(&["3417"], 0.03, 0.06);
+        f.pass(30.0);
+        let t = std::time::Instant::now();
+        f.hear(&["342T"], 0.03, 0.01);
+        println!("hear {:?}", t.elapsed());
+        for dt in [20.0, 60.0, 600.0] {
+            let t = std::time::Instant::now();
+            f.pass(dt);
+            println!("pass {dt} {:?}", t.elapsed());
+        }
+        let mut f = Forecast::new(None);
+        f.hear(&["5123"], 0.03, 0.01);
+        assert_eq!(f.best().0, 5123);
+        assert!(f.best().1 > 0.9, "{:?}", f.best());
     }
 }

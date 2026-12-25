@@ -6,7 +6,7 @@
 use crate::calls::scp_all;
 use crate::qso::{Qso, Say, State};
 use crate::report::Setup;
-use crate::rules::{Contest, Field};
+use crate::rules::Field;
 use crate::serial::{Forecast, LOST, MORSE};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -297,16 +297,15 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 let Some(f) = su.contest.field(me, p) else { continue };
                 let x = match f {
                     Field::Serial => String::new(), // below
-                    Field::County => r.pick(&["ZG", "DU", "ST", "VZ", "OS", "SB"]).to_string(),
-                    Field::State => r.pick(&["MA", "NY", "ON", "FL", "TX"]).to_string(),
-                    _ => su.contest.guess(p).unwrap_or_default(),
+                    Field::County | Field::State | Field::Dok => r.pick(f.examples()).to_string(),
+                    _ => su.contest.guess(c, p).unwrap_or_default(),
                 };
                 if c != mycall {
                     break (c, f, x);
                 }
             };
-            let pad = |x: &str| if su.contest == Contest::Ttc { format!("{x:0>3}") } else { x.to_string() };
-            let my_exch = if field == Field::Serial { (1 + k % 150).to_string() } else { su.contest.guess(me).unwrap_or("15".into()) };
+            let pad = |x: &str, serial: bool| if serial { format!("{x:0>3}") } else { x.to_string() };
+            let my_exch = if su.contest.numbers(me) { (1 + k % 150).to_string() } else { su.contest.guess(&su.mycall, me).unwrap_or("15".into()) };
             // Others that call: some of them share a part of our call.
             let mut others: Vec<&str> = (0..6).map(|_| r.pick(&scp)).collect();
             let start = r.below(scp.len());
@@ -315,10 +314,10 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
             others.retain(|c| *c != mycall && *c != call);
             let known = (field != Field::Serial && r.chance(0.6)).then(|| exch.clone());
             // A number that fits the time, and those overheard before it.
-            let minutes = 1.0 + 58.0 * r.next();
+            let minutes = 1.0 + (su.contest.length().unwrap_or(600.0) - 2.0) * r.next();
             let rate = 0.3 + 2.7 * r.next();
             let exch = if field == Field::Serial { (1 + (rate * minutes * (0.7 + 0.3 * r.next())) as u32).to_string() } else { exch };
-            let mut forecast = Forecast::new((su.contest == Contest::Ttc).then_some(minutes));
+            let mut forecast = Forecast::new(su.contest.length().map(|_| minutes));
             let mut overheard = false;
             if field == Field::Serial && r.chance(0.7) {
                 let mut heard = Vec::new();
@@ -341,12 +340,8 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 }
                 overheard = !heard.is_empty();
             }
-            let mut s = Station { me: mycall, call, exch: pad(&exch), my_exch: pad(&my_exch), rival: None, others: &others, has_us: false, serial: field == Field::Serial };
-            let zones: Vec<String> = match (field, su.cty.lookup(call)) {
-                (Field::CqZone, Some(p)) => su.cty.zones(p).iter().map(|z| z.0.to_string()).collect(),
-                (Field::ItuZone, Some(p)) => su.cty.zones(p).iter().map(|z| z.1.to_string()).collect(),
-                _ => Vec::new(),
-            };
+            let mut s = Station { me: mycall, call, exch: pad(&exch, field.is_serial()), my_exch: pad(&my_exch, su.contest.numbers(me)), rival: None, others: &others, has_us: false, serial: field == Field::Serial };
+            let zones = su.cty.lookup(call).map(|p| su.contest.allowed(&su.cty, call, p)).unwrap_or_default();
             let mut q = Qso::new(mycall, call, &my_exch, field, known).allow(zones);
             if field == Field::Serial && !plain {
                 q = q.numbers(forecast, ear.digit);

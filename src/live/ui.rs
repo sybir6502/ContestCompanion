@@ -66,6 +66,9 @@ impl Session<'_> {
             let left = ((15.0 - m % 15.0) * 60.0) as u32;
             v.push(format!("  part {}/4, {}:{:02} left", (m / 15.0) as u32 + 1, left / 60, left % 60).into());
         }
+        if let Some(left) = self.su.contest.minutes(now).filter(|_| self.su.contest == Contest::Xmas).map(|m| 150.0 - m).filter(|l| *l > 0.0) {
+            v.push(format!("  {:.0} min left", left.ceil()).into());
+        }
         v.push(format!("  {}  ", self.log.summary()).bold());
         v.push(format!("next {}", self.my_code()).green());
         v.push(format!("  {} stations", self.running).dark_gray());

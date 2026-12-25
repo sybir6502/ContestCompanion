@@ -5,8 +5,21 @@ next. The operator decides and starts every contact; the program does not
 transmit. It is also a contest simulator: practise on a recording of a real band
 ([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
-It knows CQ WW, ARRL DX (from outside W/VE), SP DX (from Poland), 9A DX and
-Tuesday's Telegraphy Contest (TTC), as seen from Europe.
+Contests it knows, as seen from Europe:
+
+| `--contest` | contest | received after the report |
+|---|---|---|
+| `cqww` | CQ WW DX CW | CQ zone |
+| `wpx` | CQ WPX CW | number |
+| `iaru` | IARU HF Championship | ITU zone, or the society of a headquarters station (`PZK`) |
+| `arrldx` | ARRL DX CW, from outside W/VE | state or province |
+| `spdx` | SP DX, from Poland | number |
+| `ninea` | 9A DX | ITU zone, from Croatia the county |
+| `xmas` | DARC Christmas contest, 26 December | from Germany the DOK or `NM`, else a number |
+| `ttc` | Tuesday's Telegraphy Contest | number |
+
+Where we send neither a number nor our zone, say what: `--exchange`. Special DOKs
+(`25SCPO`) are not recognized by the program; type them in with `e`.
 
 ## How it chooses
 
@@ -103,7 +116,7 @@ What happens then:
   run has a log of its own, apart from the real ones.
 
 Use the contest that was recorded. A recording of a contest with zones (CQ WW, 9A DX)
-also does for `--contest ttc`: the zones then become serial numbers, but only on the
+also does for `--contest ttc` and `wpx`: the zones then become serial numbers, but only on the
 screen. `--iq` may be left out
 when the recording is called `iq.cs16` and lies next to the words. Sound needs `aplay`
 (Linux, package `alsa-utils`); `--mute` does without. Nothing is transmitted.
@@ -112,7 +125,9 @@ when the recording is called `iq.cs16` and lies next to the words. Sound needs `
 
 Most contests put anybody who uses a skimmer in the assisted (unlimited)
 category, and CQ WW and 9A DX require that a human starts every change of
-frequency, every call and every log entry.
+frequency, every call and every log entry. In the DARC Christmas contest a station
+that called CQ has to leave the frequency after the contact, so the program drops it
+from the list then; no more than 20 changes of band are allowed there, which it does not count.
 
 `tools/contacts.py` follows the contacts of a recorded contest step by step
 and counts how many the program would have managed.

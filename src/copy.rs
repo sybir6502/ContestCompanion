@@ -71,6 +71,8 @@ struct Slot {
     /// Reports since the runner last called: the first is the runner's,
     /// even if it could not be told whom it was for.
     first_report: Option<f64>,
+    /// The other station has sent its report as well.
+    both: bool,
     /// The words before, the last one at the end.
     prev: [String; 2],
     /// A call sent with gaps between its characters, as far as it is read.
@@ -94,6 +96,7 @@ impl Slot {
         self.last_was_runner = true;
         self.runner_sent = None;
         self.first_report = None;
+        self.both = false;
         self.other = None;
         self.callers.clear();
     }
@@ -223,9 +226,21 @@ impl<'a> Copy<'a> {
         let gap = w.t - t;
         let f = self.cty.lookup(call).and_then(|p| self.contest.field(&self.me, p))?;
         if !f.is_number() {
-            s.part = f.parse(tok).filter(|_| gap < NEAR)?;
-            s.part_conf = w.conf;
-            return self.complete(w.channel, w.t, true);
+            // "D 23": the rest of what has begun, or all of it.
+            let (old, conf) = (std::mem::take(&mut s.part), s.part_conf);
+            let whole = Some(format!("{old}{tok}")).filter(|x| !old.is_empty() && gap < PIECE_GAP && (f.begins(x) || f.parse(x).is_some()));
+            s.part_conf = if whole.is_some() { conf.min(w.conf) } else { w.conf };
+            s.part = whole.unwrap_or_else(|| tok.to_string());
+            if gap < NEAR && f.parse(&s.part).is_some() {
+                return self.complete(w.channel, w.t, true);
+            }
+            if gap < NEAR && f.begins(&s.part) {
+                self.pending.insert(w.channel);
+                s.report.as_mut()?.2 = w.t;
+            } else {
+                s.part.clear();
+            }
+            return None;
         }
         if s.part.is_empty() {
             if gap < NEAR && f.parse(tok).is_some() || (gap < NEAR && tok.len() == 1 && piece(tok)) {
@@ -273,6 +288,12 @@ impl<'a> Copy<'a> {
             *s = Slot { freq_hz: w.freq_hz, snr_db: w.snr_db, since_call: 9, since_cq: 9, ..Slot::default() };
         }
         if matches!(tok, "CQ" | "TEST" | "QRZ" | "QRZ?" | "TU") {
+            // It says TU and leaves, as the rules want it. Whoever calls
+            // here next is somebody else, or will call CQ again.
+            if self.contest.moves_on() && s.both && s.runner.is_some() {
+                *s = Slot { freq_hz: w.freq_hz, snr_db: w.snr_db, noise: s.noise, since_call: 9, since_cq: if tok == "TU" { 9 } else { 0 }, prev: std::mem::take(&mut s.prev), ..Slot::default() };
+                return None;
+            }
             (s.reports, s.phase_t) = (0, w.t);
             // "LZ4A TEST": the call has been sent already, and what comes
             // next is somebody calling LZ4A.
@@ -296,6 +317,7 @@ impl<'a> Copy<'a> {
             if tok != "TU" {
                 s.runner_sent = None;
                 s.first_report = None;
+                s.both = false;
             }
             return None;
         }
@@ -321,6 +343,7 @@ impl<'a> Copy<'a> {
             if first {
                 s.first_report = Some(w.t);
             }
+            s.both = !first && (s.both || !repeated);
             return None;
         }
         if s.report.is_some() && !s.part.is_empty() {
@@ -338,6 +361,7 @@ impl<'a> Copy<'a> {
         if s.runner.as_ref() == Some(&call) {
             s.runner_sent = None;
             s.first_report = None;
+            s.both = false;
             s.runner_t = w.t;
             s.runner_n += 1;
             (s.reports, s.phase_t) = (0, w.t);
@@ -394,7 +418,7 @@ impl<'a> Copy<'a> {
             return None; // another one every time: see `forecast`
         }
         self.majority(call).or_else(|| {
-            let g = self.contest.guess(self.cty.lookup(call)?)?;
+            let g = self.contest.guess(call, self.cty.lookup(call)?)?;
             self.readings.get(call)?.iter().any(|r| r.exch == g).then_some(g)
         })
     }
@@ -403,7 +427,10 @@ impl<'a> Copy<'a> {
     pub fn forecast(&self, call: &str, now: f64) -> Forecast {
         let mut f = Forecast::new(self.contest.minutes(now));
         let mut last: Option<f64> = None;
-        for r in self.readings.get(call).into_iter().flatten().filter(|r| r.runner) {
+        let all: Vec<&Reading> = self.readings.get(call).into_iter().flatten().filter(|r| r.runner).collect();
+        // Old ones add little, and the list shows forecasts all the time.
+        let skip = if f.wide() { all.len().saturating_sub(8) } else { 0 };
+        for r in &all[skip..] {
             if let Some(t) = last {
                 f.pass(r.t - t);
             }
@@ -550,5 +577,29 @@ mod tests {
     #[test]
     fn no_guess_without_a_runner() {
         assert_eq!(run(Contest::Ninea, "SP4Z 5NN 28 TU"), []);
+    }
+
+    #[test]
+    fn doks_and_moving_on() {
+        let r = |c: &str, e: &str, k| (c.to_string(), e.to_string(), k);
+        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NN D23 SP4Z 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NND23 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NN D 2 3 5NN 17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::Xmas, "TEST SP4Z DL1A 5NN 17 R 5NN NM TU"), [r("SP4Z", "17", true), r("DL1A", "NM", false)]);
+        // It has to leave after the contact, but not in other contests.
+        let cty = Cty::parse(SAMPLE);
+        let left = |contest, text: &str| {
+            let mut c = Copy::new(contest, cty.lookup("SQ5TK").unwrap().clone(), &cty);
+            for (i, t) in text.split(' ').enumerate() {
+                c.feed(&Word { t: i as f64, channel: 1, freq_hz: 7e6, snr_db: 30.0, conf: 0.9, text: t.into(), late: 0.0 });
+            }
+            c.stations(20.0).into_iter().map(|s| s.call).collect::<Vec<_>>()
+        };
+        let one = "TEST DL1A SP4Z 5NN D23 TU 5NN T17 TU";
+        assert_eq!(left(Contest::Xmas, "TEST DL1A SP4Z 5NN D23 TU 5NN T17"), ["DL1A"]);
+        assert!(left(Contest::Xmas, one).is_empty());
+        assert_eq!(left(Contest::Ttc, one), ["DL1A"]);
+        // The other one takes the frequency.
+        assert_eq!(left(Contest::Xmas, &format!("{one} TEST SP4Z SP4Z")), ["SP4Z"]);
     }
 }

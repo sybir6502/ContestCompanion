@@ -56,8 +56,8 @@ impl Log {
             && self.worked.insert((b, self.contest.stage(q.t), q.call.clone()))
             && self.contest.field(&self.me, p).is_some()
         {
-            self.points += self.contest.points(&self.me, p, b, q.t);
             let rcvd = Some(q.rcvd.as_str()).filter(|r| !r.is_empty());
+            self.points += self.contest.points(&self.me, &q.call, p, rcvd, b, q.t);
             for m in self.contest.mults(&q.call, p, rcvd) {
                 self.mults.insert((self.mult_band(b), m));
             }
@@ -113,6 +113,9 @@ impl Log {
             Contest::Spdx => "SPDXC",
             Contest::Ttc => "TTC-SPCWC",
             Contest::Ninea => "9A-DX", // not checked: the rules do not name it
+            Contest::Xmas => "XMAS", // from contestcalendar.com: the rules do not name it
+            Contest::Wpx => "CQ-WPX-CW",
+            Contest::Iaru => "IARU-HF", // the same
         };
         let mut s = format!(
             "START-OF-LOG: 3.0\nCONTEST: {name}\nCALLSIGN: {mycall}\nCATEGORY-ASSISTED: ASSISTED\n{category}CLAIMED-SCORE: {}\nCREATED-BY: ContestCompanion {}\n",

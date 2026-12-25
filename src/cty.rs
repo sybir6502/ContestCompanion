@@ -61,6 +61,13 @@ fn alias(s: &str, base: &Place) -> (String, Place) {
     (s[..end].to_string(), p)
 }
 
+/// The part of a call that says where the station is: the shorter one of
+/// DL/SQ5TK and SQ5TK/DL, leaving out /P, /3, /QRP and the like.
+pub fn where_it_is<'a>(parts: &[&'a str]) -> &'a str {
+    let real = parts.iter().enumerate().filter(|(i, p)| *i == 0 || !(p.len() == 1 || matches!(**p, "QRP" | "QRPP" | "LH" | "LGT" | "MM" | "AM")));
+    real.map(|(_, p)| *p).min_by_key(|p| p.len()).unwrap_or("")
+}
+
 impl Cty {
     pub fn load(path: &Path) -> anyhow::Result<Cty> {
         use anyhow::Context;
@@ -114,14 +121,7 @@ impl Cty {
         if parts.len() > 1 && parts[1..].iter().any(|p| matches!(*p, "MM" | "AM")) {
             return None;
         }
-        let real: Vec<&str> = parts
-            .into_iter()
-            .enumerate()
-            .filter(|(i, p)| *i == 0 || !(p.len() == 1 || matches!(*p, "QRP" | "QRPP" | "LH" | "LGT")))
-            .map(|(_, p)| p)
-            .collect();
-        // DL/SQ5TK, SQ5TK/DL: the shorter part says where the station is.
-        let s = *real.iter().min_by_key(|p| p.len())?;
+        let s = Some(where_it_is(&parts)).filter(|s| !s.is_empty())?;
         // KG4 with two letters after it is Guantanamo, any other KG4 the USA.
         if s.starts_with("KG4") && s.len() != 5 && s.len() > 3 {
             return self.prefixes.get("K");

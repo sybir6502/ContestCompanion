@@ -113,7 +113,7 @@ pub fn rank(stations: &[Station], log: &Log, cty: &Cty, outlook: &Outlook, now: 
         .filter_map(|s| {
             let (p, b) = (cty.lookup(&s.call)?, band(s.freq_hz)?);
             log.contest.field(&log.me, p)?;
-            let points = log.contest.points(&log.me, p, b, now);
+            let points = log.contest.points(&log.me, &s.call, p, s.exch.as_deref(), b, now);
             let new_mults = log.new_mults(s.freq_hz, &s.call, p, s.exch.as_deref());
             let gain = points as f64 + mv * new_mults.len() as f64;
             let (h, c) = (there(s, now), chance(s));
