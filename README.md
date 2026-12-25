@@ -34,6 +34,11 @@ skimmer words iq.cs16 > words.jsonl
 contest-companion report words.jsonl --contest ninea --mycall SP5XYZ
 ```
 
+`contest-companion simulate` takes part in a recorded contest on paper and
+compares the ranking with calling the loudest station first and with going up
+the band. It needs the RBN log of the same hours. Whether a station would have
+heard us is assumed, everything else comes from the recording.
+
 Most contests put anybody who uses a skimmer in the assisted (unlimited)
 category, and CQ WW and 9A DX require that a human starts every change of
 frequency, every call and every log entry.

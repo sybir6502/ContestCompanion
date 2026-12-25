@@ -9,6 +9,7 @@ mod log;
 mod rank;
 mod report;
 mod rules;
+mod sim;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -44,6 +45,37 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Take part in a recorded contest: whom would each way of choosing have worked
+    Simulate(SimArgs),
+}
+
+#[derive(Args)]
+struct SimArgs {
+    /// Words of the whole recording ("skimmer words")
+    file: PathBuf,
+    /// RBN log of the same time and band (skimmer's tools/rbn_log.py): only stations in it are real
+    #[arg(long)]
+    rbn: PathBuf,
+    /// Calls in a row to the same station before giving up
+    #[arg(long, default_value_t = 3)]
+    tries: u32,
+    /// Seconds before a station that did not answer is called again
+    #[arg(long, default_value_t = 300.0)]
+    pause: f64,
+    /// Seconds to wait for a station to call before giving up
+    #[arg(long, default_value_t = 25.0)]
+    wait: f64,
+    /// Runs per way of choosing, each with other luck
+    #[arg(long, default_value_t = 20)]
+    runs: u64,
+    /// Write the contacts of the first run of the ranking
+    #[arg(long)]
+    log: bool,
+    /// Write every station believed to run, and whether it did, to this file
+    #[arg(long, value_name = "PATH")]
+    stations: Option<PathBuf>,
+    #[command(flatten)]
+    common: Common,
 }
 
 #[derive(Args)]
@@ -136,6 +168,10 @@ fn main() -> Result<()> {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
             report::report(feed::file(&file)?, &common.setup()?, readings, hours, &mut out)?;
             Ok(out.flush()?)
+        }
+        Cmd::Simulate(a) => {
+            let p = sim::Plan { tries: a.tries, pause: a.pause, wait: a.wait, runs: a.runs, log: a.log, stations: a.stations };
+            sim::simulate(feed::file(&a.file)?, &a.rbn, &a.common.setup()?, &p, &mut std::io::stdout().lock())
         }
     }
 }

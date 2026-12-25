@@ -37,6 +37,8 @@ struct Slot {
     /// Calls read right after CQ, TEST, TU or QRZ, not confirmed yet.
     maybe: Option<String>,
     runner_t: f64,
+    /// How many times the runner's call was read.
+    runner_n: u32,
     /// Words since the runner's own call.
     since_runner: u32,
     /// Call read right before TEST, not confirmed yet.
@@ -78,6 +80,7 @@ impl Slot {
         self.maybe = None;
         self.before_test = None;
         self.runner_t = t;
+        self.runner_n = 1;
         self.since_runner = 0;
         self.last_was_runner = true;
         self.runner_sent = None;
@@ -100,7 +103,7 @@ pub struct Copy<'a> {
 /// dots of the 5 get lost.
 const REPORTS: &[&str] = &["5NN", "599", "ENN", "5C", "HNN", "SNN", "5NT", "5NE", "5IN", "TNN", "5N9", "55N", "59N"];
 
-fn is_report(w: &str, prev: &str) -> bool {
+pub fn is_report(w: &str, prev: &str) -> bool {
     REPORTS.contains(&w) || (matches!(w, "NN" | "C") && matches!(prev, "5" | "S" | "H" | "E"))
 }
 
@@ -306,6 +309,7 @@ impl<'a> Copy<'a> {
             s.runner_sent = None;
             s.first_report = None;
             s.runner_t = w.t;
+            s.runner_n += 1;
             s.since_runner = 0;
             s.maybe = None;
             s.before_test = None;
@@ -374,6 +378,7 @@ impl<'a> Copy<'a> {
                     freq_hz: s.freq_hz,
                     snr_db: s.snr_db,
                     last_heard: s.runner_t,
+                    times: s.runner_n,
                     callers: s.callers.iter().filter(|c| now - c.1 < 15.0).count() as u32,
                 })
             })
@@ -390,7 +395,7 @@ impl<'a> Copy<'a> {
 }
 
 /// Take a run-together word apart: "DL1A5NN28" -> DL1A 5NN 28.
-fn split_report(w: &str) -> Vec<String> {
+pub fn split_report(w: &str) -> Vec<String> {
     split_glued(w)
         .into_iter()
         .flat_map(|w| {

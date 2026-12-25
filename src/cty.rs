@@ -37,6 +37,8 @@ pub struct Cty {
     prefixes: HashMap<String, Place>,
     exact: HashMap<String, Place>,
     longest: usize,
+    /// CQ and ITU zones each entity has.
+    zones: HashMap<String, Vec<(u8, u8)>>,
 }
 
 /// `4U1V(15)[28]<48.2/-16.3>{EU}~-1~` split into the prefix and its overrides.
@@ -81,6 +83,7 @@ impl Cty {
             for a in f[8].split(',').map(str::trim).filter(|a| !a.is_empty()) {
                 let (exact, a) = a.strip_prefix('=').map_or((false, a), |a| (true, a));
                 let (name, place) = alias(a, &base);
+                c.zones.entry(place.entity.clone()).or_default().push((place.cq, place.itu));
                 if exact {
                     c.exact.insert(name, place);
                 } else {
@@ -90,6 +93,11 @@ impl Cty {
             }
         }
         c
+    }
+
+    /// Zones of the whole country of `p`: (CQ, ITU).
+    pub fn zones(&self, p: &Place) -> &[(u8, u8)] {
+        self.zones.get(&p.entity).map_or(&[], |z| z)
     }
 
     fn by_prefix(&self, s: &str) -> Option<&Place> {

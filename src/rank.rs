@@ -5,6 +5,7 @@
 //! `P/M`. That turns every contact into points, and dividing by the time it
 //! is likely to take (failed calls included) gives a rate to sort by.
 
+use crate::calls::scp_known;
 use crate::cty::Cty;
 use crate::log::Log;
 use crate::rules::band;
@@ -19,6 +20,8 @@ pub struct Station {
     pub last_heard: f64,
     /// Its exchange as overheard in its other contacts.
     pub exch: Option<String>,
+    /// How many times its call was read here since it took the frequency.
+    pub times: u32,
     /// Stations that answered its recent CQs.
     pub callers: u32,
 }
@@ -65,16 +68,34 @@ pub struct Choice {
 pub const T_TUNE: f64 = 4.0 + T_QSO / 2.0;
 pub const T_QSO: f64 = 23.0;
 pub const T_FAIL: f64 = 23.0;
-/// A station not heard for this long is probably gone (time constant).
-pub const T_GONE: f64 = 180.0;
+/// Seconds lost at a frequency where the station is not.
+pub const T_NOBODY: f64 = 25.0;
 
-/// Chance to work a station with one call. The numbers are a guess until
-/// there are real contacts to fit them to: how strong it is here says
-/// something about how strong we are there, and others calling reduce it.
-fn chance(s: &Station, now: f64) -> f64 {
+/// Chance that a station is where the skimmer says, and still there. Misread
+/// calls look like rare countries, so without this they come first in the
+/// list. From the recording of 2026-12-19, RBN being the judge: a call read
+/// once or twice is right two times out of three, one read often nearly
+/// always, and one not in the call database seldom. Stations heard often
+/// stay longer.
+fn there(s: &Station, now: f64) -> f64 {
+    let (fresh, late) = match s.times {
+        0..=1 => (0.60, 0.20),
+        2 => (0.75, 0.30),
+        3..=4 => (0.87, 0.40),
+        _ => (0.95, 0.50),
+    };
+    let known = if scp_known(&s.call) == Some(false) { 0.5 } else { 1.0 };
+    known * (late + (fresh - late) * (-(now - s.last_heard).max(0.0) / T_GONE).exp())
+}
+/// Time constant for that [s].
+const T_GONE: f64 = 50.0;
+
+/// Chance that a station that is there answers our call. A guess until there
+/// are real contacts to fit it to: how strong it is here says something
+/// about how strong we are there, and others calling reduce it.
+fn chance(s: &Station) -> f64 {
     let reach = 0.3 + 0.65 / (1.0 + (-(s.snr_db as f64 - 15.0) / 5.0).exp());
-    let there = (-(now - s.last_heard).max(0.0) / T_GONE).exp();
-    reach * there / (1.0 + 0.5 * s.callers as f64)
+    reach / (1.0 + 0.5 * s.callers as f64)
 }
 
 /// Stations worth calling, best first.
@@ -89,8 +110,9 @@ pub fn rank(stations: &[Station], log: &Log, cty: &Cty, outlook: &Outlook, now: 
             let points = log.contest.points(&log.me, p, b, now);
             let new_mults = log.new_mults(s.freq_hz, &s.call, p, s.exch.as_deref());
             let gain = points as f64 + mv * new_mults.len() as f64;
-            let c = chance(s, now);
-            let time = T_TUNE + c * T_QSO + (1.0 - c) * T_FAIL;
+            let (h, c) = (there(s, now), chance(s));
+            let time = T_TUNE + h * (c * T_QSO + (1.0 - c) * T_FAIL) + (1.0 - h) * T_NOBODY;
+            let c = h * c;
             (gain > 0.0).then(|| Choice { station: s.clone(), points, new_mults, chance: c, rate: 60.0 * gain * c / time })
         })
         .collect();
@@ -106,7 +128,7 @@ mod tests {
     use crate::rules::Contest;
 
     fn st(call: &str, snr_db: f32, last_heard: f64) -> Station {
-        Station { call: call.into(), freq_hz: 7_020e3, snr_db, last_heard, exch: None, callers: 0 }
+        Station { call: call.into(), freq_hz: 7_020e3, snr_db, last_heard, exch: None, times: 9, callers: 0 }
     }
 
     #[test]
@@ -122,7 +144,10 @@ mod tests {
         // A worked station is out, a new multiplier goes before an old one.
         assert_eq!(calls(&log, &[st("DL1A", 30.0, t), st("DL2A", 30.0, t), st("9A1A", 30.0, t)]), ["9A1A", "DL2A"]);
         // Of equals: the one still there, and the louder one.
-        assert_eq!(calls(&log, &[st("DL2A", 30.0, t - 300.0), st("DL3A", 5.0, t), st("DL4A", 30.0, t)]), ["DL4A", "DL3A", "DL2A"]);
+        // A new country read once waits for a second reading.
+        let once = Station { times: 1, ..st("9A1A", 30.0, t - 60.0) };
+        assert_eq!(calls(&log, &[once, st("9A2A", 20.0, t)]), ["9A2A", "9A1A"]);
+        assert_eq!(calls(&log, &[st("DL2A", 30.0, t - 300.0), st("DL3A", 20.0, t), st("DL4A", 30.0, t)]), ["DL4A", "DL3A", "DL2A"]);
         // No points and no new multiplier: not worth a call.
         log.add(&cty, Qso { t, freq_hz: 7_010e3, call: "SP4Z".into(), sent: "15".into(), rcvd: "15".into() });
         assert!(calls(&log, &[st("SP5A", 30.0, t)]).is_empty());

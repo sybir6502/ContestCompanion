@@ -54,6 +54,41 @@ samego nagrania, których nie oglądano przy pisaniu reguł; kto gdzie był: RBN
 * Dekoder oddaje słowo z medianą 1,5 s po jego końcu: za wolno na odpowiedź.
 
 
+## Symulacja całych zawodów (`simulate`)
+
+SQ5TK „startuje” w nagraniu 9A DX z 2026-12-19 (14:01–16:00 UTC, tylko 40 m).
+Program wybiera z tego, co słyszał do tej chwili, a gdy nadaje, nie słyszy.
+Kiedy stacja słucha, komu odpowiada i co z niej odczytano: z nagrania.
+**Założone** jest to, czy nas usłyszy, dlatego są cztery warianty. Błędna
+wymiana albo zły znak: łączność się nie liczy. Średnie z 8 losowań:
+
+| słyszą nas | ranking | najgłośniejsze | po kolei | łączności/h (r., n., k.) |
+|---|---|---|---|---|
+| słabo (30%) | 10435 | 10582 | 7598 | 36, 49, 39 |
+| średnio (60%) | 14201 | 11415 | 9738 | 48, 53, 47 |
+| dobrze (85%) | 15144 | 13138 | 12125 | 52, 56, 53 |
+| średnio, bez związku z siłą u nas | 11392 | 8131 | 8022 | 37, 40, 40 |
+
+* Rozrzut między losowaniami to ok. ±15%, więc „słabo” to remis. Próba na sucho
+  po 15 min (wyżej) dawała rankingowi dwa razy więcej: była zbyt prosta.
+* **Źle odczytane znaki wyglądają jak rzadkie kraje** (`TI1E`, `C5CQCA`, `N7CW`)
+  i ranking wybierał je pierwsze. Znak odczytany raz jest prawdziwy w 45%,
+  od trzeciego razu w ok. 80%, spoza MASTER.SCP w 29–38%. Teraz `rank.rs`
+  to uwzględnia. Wagi z pierwszej godziny, sprawdzone na drugiej: +5 do +13%.
+* Nadal ok. 40% czasu to czekanie, a 77 razy na 2 h stacji nie było albo jej
+  znaku nie dało się odczytać (20 razy zły znak). To najlepsze miejsce na poprawę.
+* Ile razy wołać (1–5) i ile czekać (15–40 s) zmienia mało, w granicach losu;
+  tylko jedno wołanie jest wyraźnie gorsze.
+* Ludzie, którzy szukali stacji: najszybszy miał w najlepszej połowie godziny
+  38 usłyszanych łączności/h. To dolna granica, bo części nie odczytaliśmy.
+* Nagranie dekodowała wersja skimmera, która rozcinała słowa słabszych stacji
+  (poprawione 2026-12-25 po symulacji), więc po ponownym dekodowaniu powinno być lepiej.
+
+```
+python3 tools/join_words.py 0:w0.jsonl 300:w300.jsonl ... > calosc.jsonl
+contest-companion simulate calosc.jsonl --rbn rbn40.txt --contest ninea --mycall SQ5TK --goal-points 300 --goal-mults 45 --runs 8 --log
+```
+
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 `w*.jsonl`, `rbn40.txt`).
 
@@ -64,6 +99,8 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach): sprawdzian odczytu
    numerów kolejnych; wzorcem są jawne logi ze spcwc.pl.
 3. **Przewidywanie numerów** z podsłuchanych wcześniej (046, więc zaraz 047+).
+   Do tego: **mniej pustych wyborów**. Zdekodować nagranie od nowa poprawionym
+   skimmerem, a potem przewidywać, kiedy stacja znów będzie słuchać.
 4. **Symulator łączności** (dalej bez nadawania):
    * `AGN`, `?`, `NR?`, `CL?`, `QRL?`, `QSO B4`;
    * fragment znaku, także bez `?`: `SQ5?`, `TK?`, `TK`. Dwa znaki i więcej:

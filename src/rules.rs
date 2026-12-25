@@ -130,6 +130,18 @@ impl Contest {
         }
     }
 
+    /// Whether a station at `p` can send `exch`: no zone its country does not
+    /// have. A portable station may, so this calls for a second reading, not
+    /// for a refusal.
+    pub fn plausible(self, cty: &crate::cty::Cty, p: &Place, exch: &str) -> bool {
+        let is = |z: u8| z.to_string() == exch;
+        match self {
+            Contest::Cqww => cty.zones(p).iter().any(|z| is(z.0)),
+            Contest::Ninea if p.entity != "9A" => cty.zones(p).iter().any(|z| is(z.1)),
+            _ => true,
+        }
+    }
+
     pub fn points(self, me: &Place, p: &Place, band: usize, t: f64) -> u32 {
         match self {
             Contest::Cqww if p.entity == me.entity => 0,
@@ -205,6 +217,15 @@ impl Contest {
 mod tests {
     use super::*;
     use crate::cty::{Cty, SAMPLE};
+
+    #[test]
+    fn zones_a_country_has() {
+        let c = crate::cty::Cty::parse(crate::cty::SAMPLE);
+        let p = |call: &str| c.lookup(call).unwrap();
+        let ok = |call: &str, e: &str| Contest::Ninea.plausible(&c, p(call), e);
+        assert!(ok("UA9CT", "34") && ok("UA9CT", "30") && !ok("UA9CT", "1") && !ok("DL1A", "8") && ok("9A1A", "ZG"));
+        assert!(Contest::Cqww.plausible(&c, p("W1AW"), "3") && !Contest::Cqww.plausible(&c, p("W1AW"), "14"));
+    }
 
     #[test]
     fn exchanges() {
