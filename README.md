@@ -47,7 +47,8 @@ stations shows the number to expect as `~47`.
 
 ### Working a contest with it
 
-On a terminal `live` shows the stations worth calling. `1` to `9` picks one; then
+On a terminal `live` shows the stations worth calling. `1` to `9`, or the arrows and Enter,
+picks one; then
 the program follows what it answers and shows what to send next. Send it with your
 own key and press Enter as you start: that is how the program knows what has been
 sent. If you send something else, say so with `c` (call), `r` (report), `b` (both),

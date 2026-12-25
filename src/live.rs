@@ -2,6 +2,8 @@
 //! and what to answer, the operator sends it with the own key and says so
 //! by a key press. Every call and every log entry is the operator's.
 
+mod ui;
+
 use crate::copy::Copy;
 use crate::cty::Cty;
 use crate::feed::{Event, Word};
@@ -13,7 +15,8 @@ use crate::report::Setup;
 use crate::rules::{Contest, Field};
 use crate::serial::error_rate;
 use anyhow::{Context, Result, bail};
-use std::io::{IsTerminal, Read, Write};
+use ratatui::crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -65,6 +68,10 @@ pub struct Session<'a> {
     running: usize,
     next_list: f64,
     contact: Option<Contact>,
+    /// When the last contact was logged: a second Enter picks nobody.
+    logged: f64,
+    /// Where the arrow keys are.
+    mark: Option<String>,
     typing: Option<Typing>,
     pub note: String,
     /// The stations we call are made up: what the recording has on their
@@ -91,7 +98,7 @@ impl<'a> Session<'a> {
             log.load(&su.cty, &path)?;
         }
         let copy = Copy::new(su.contest, me, &su.cty);
-        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, typing: None, note: String::new(), practice: false, out: None })
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, logged: 0.0, mark: None, typing: None, note: String::new(), practice: false, out: None })
     }
 
     fn cty(&self) -> &'a Cty {
@@ -286,6 +293,7 @@ impl<'a> Session<'a> {
         let q = log::Qso { t: now, freq_hz: c.freq_hz, call: c.call.clone(), sent: self.my_exchange(), rcvd };
         self.note = format!("Logged: {} sent {} received {}", q.call, q.sent, q.rcvd);
         self.log.add(self.cty(), q);
+        self.logged = now;
         self.contact = None;
         self.next_list = 0.0;
         self.save()
@@ -317,8 +325,11 @@ impl<'a> Session<'a> {
         }
         if self.contact.is_none() {
             match k {
-                b'1'..=b'9' => {
-                    if let Some(c) = self.list.get((k - b'1') as usize) {
+                UP | DOWN => self.select(k == DOWN),
+                b'\r' | b'\n' if now - self.logged < 1.0 => {}
+                b'1'..=b'9' | b'\r' | b'\n' => {
+                    let i = if k.is_ascii_digit() { (k - b'1') as usize } else { self.selected() };
+                    if let Some(c) = self.list.get(i) {
                         let s = c.station.clone();
                         self.start(&s, now);
                     }
@@ -390,54 +401,16 @@ impl<'a> Session<'a> {
         }
     }
 
-    pub fn screen(&self, now: f64) -> Result<String> {
-        let mut out: Vec<u8> = Vec::new();
-        let time = if now > 0.0 { format!("{} UTC", log::utc_hms(now)) } else { "Waiting for the skimmer".into() };
-        writeln!(out, "{time}   {}   next: {}   {} stations", self.log.summary(), self.my_code(), self.running)?;
-        writeln!(out)?;
-        if let Some((a, q, ready)) = self.advice(now) {
-            let c = self.contact.as_ref().expect("advice needs one");
-            writeln!(out, "  {}   {:.2} kHz", c.call, c.freq_hz / 1e3)?;
-            let from = c.words.len().saturating_sub(12);
-            writeln!(out, "  heard:     {}", c.words[from..].join(" "))?;
-            let x = match (q.exchange(), q.certainty()) {
-                (Some(x), Some(p)) => format!("{x}  ({:.0}%)", 100.0 * p),
-                (Some(x), None) => x.to_string(),
-                (None, _) => format!("?  (expected {})", self.copy.expects(&c.call, now).unwrap_or("?".into())),
-            };
-            writeln!(out, "  exchange:  {x}")?;
-            writeln!(out)?;
-            let what = match a.say {
-                _ if !ready => "...".into(),
-                Say::Nothing if q.state == State::Done => "Enter to log".into(),
-                Say::Nothing => "wait".into(),
-                say => format!("SEND  {}{}", self.text(say), if a.sure { "" } else { "  ???" }),
-            };
-            writeln!(out, "  >>> {what}")?;
-            writeln!(out, "      {}", if ready { a.why } else { "still sending" })?;
-            writeln!(out)?;
-            if q.state == State::Done {
-                writeln!(out, "  Enter log it   Space proposed text sent")?;
-            } else {
-                writeln!(out, "  Enter (as you start sending) proposed text sent   l log it")?;
-            }
-            writeln!(out, "  sent instead: c call   r report   b call+report   n number   a NR?")?;
-            writeln!(out, "  e type its exchange   x leave it")?;
-        } else {
-            for (i, c) in self.list.iter().enumerate() {
-                write!(out, "{:2}", i + 1)?;
-                crate::report::table(std::slice::from_ref(c), &self.copy, now, &mut out)?;
-            }
-            writeln!(out)?;
-            writeln!(out, "  1-9 work a station   / type a call   u take back the last log entry   Ctrl-C end")?;
-        }
-        writeln!(out)?;
-        match &self.typing {
-            Some(Typing::Exchange(s)) => writeln!(out, "  exchange: {s}_   (Enter, Esc)")?,
-            Some(Typing::Call(s)) => writeln!(out, "  call: {s}_   (Enter, Esc)")?,
-            None => writeln!(out, "  {}", self.note)?,
-        }
-        Ok(String::from_utf8(out)?)
+    /// The station the arrows are on. The list moves under them, so they
+    /// hold on to the call.
+    fn selected(&self) -> usize {
+        self.list.iter().position(|c| Some(&c.station.call) == self.mark.as_ref()).unwrap_or(0)
+    }
+
+    fn select(&mut self, down: bool) {
+        let i = self.selected();
+        let i = if down { (i + 1).min(self.list.len().saturating_sub(1)) } else { i.saturating_sub(1) };
+        self.mark = self.list.get(i).map(|c| c.station.call.clone());
     }
 }
 
@@ -465,33 +438,36 @@ fn recent(dir: &Path, name: &str) -> Option<PathBuf> {
         .map(|f| f.1)
 }
 
-/// Keys one by one, without Enter; as it was before when dropped.
-struct RawKeys(String);
+/// The terminal as it was before, also after an error.
+struct Screen(ratatui::DefaultTerminal);
 
-impl RawKeys {
-    fn new() -> Result<RawKeys> {
-        let old = stty(&["-g"])?;
-        let keep = RawKeys(old.trim().to_string());
-        stty(&["-icanon", "-echo", "-isig", "min", "1"])?;
-        print!("\x1b[?1049h\x1b[?25l");
-        Ok(keep)
-    }
-}
-
-impl Drop for RawKeys {
+impl Drop for Screen {
     fn drop(&mut self) {
-        print!("\x1b[?25h\x1b[?1049l");
-        let _ = std::io::stdout().flush();
-        let _ = stty(&[&self.0]);
+        ratatui::restore();
     }
 }
 
-fn stty(args: &[&str]) -> Result<String> {
-    let o = std::process::Command::new("stty").args(args).stdin(std::process::Stdio::inherit()).output().context("stty")?;
-    if !o.status.success() {
-        bail!("stty: {}", String::from_utf8_lossy(&o.stderr));
+/// Arrow keys, next to the characters.
+const UP: u8 = 0x80;
+const DOWN: u8 = 0x81;
+
+/// A key as `Session::key` takes it.
+fn code(e: event::Event) -> Option<u8> {
+    let event::Event::Key(k) = e else { return None };
+    if k.kind == KeyEventKind::Release {
+        return None;
     }
-    Ok(String::from_utf8(o.stdout)?)
+    match k.code {
+        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => Some(3),
+        KeyCode::Char(_) if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => None,
+        KeyCode::Char(c) => u8::try_from(c).ok().filter(u8::is_ascii),
+        KeyCode::Enter => Some(b'\r'),
+        KeyCode::Esc => Some(27),
+        KeyCode::Backspace => Some(127),
+        KeyCode::Up => Some(UP),
+        KeyCode::Down => Some(DOWN),
+        _ => None,
+    }
 }
 
 enum In {
@@ -569,19 +545,14 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
     });
     s.practice = practice.is_some();
     let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let _raw = if full { Some(RawKeys::new()?) } else { None };
+    let mut screen = if full { Some(Screen(ratatui::try_init()?)) } else { None };
     if full {
         std::thread::spawn(move || {
-            let mut b = [0; 32];
-            while let Ok(n @ 1..) = std::io::stdin().read(&mut b) {
-                // Arrows and the like start with Esc too.
-                if n > 1 && b[0] == 27 {
-                    continue;
-                }
-                for &k in &b[..n] {
-                    if tx.send(In::Key(k)).is_err() {
-                        return;
-                    }
+            while let Ok(e) = event::read() {
+                if let Some(k) = code(e)
+                    && tx.send(In::Key(k)).is_err()
+                {
+                    return;
                 }
             }
         });
@@ -629,13 +600,11 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Resu
         for w in practice.iter_mut().flat_map(|p| p.poll(now)) {
             s.word(&w);
         }
-        if full {
+        if let Some(Screen(term)) = &mut screen {
             if touched || drawn.elapsed() > Duration::from_millis(200) {
                 drawn = Instant::now();
                 s.refresh(now);
-                let text = s.screen(now)?.replace('\n', "\x1b[K\r\n");
-                print!("\x1b[H{text}\x1b[J");
-                std::io::stdout().flush()?;
+                term.draw(|f| s.draw(f, now))?;
             }
         } else if s.su.every > 0.0 && clock.is_some() && now >= next {
             next = now + s.su.every;
@@ -673,6 +642,11 @@ mod tests {
         }
         fn key(&mut self, k: u8) {
             assert!(self.s.key(k, self.t).unwrap());
+        }
+        fn screen(&self, width: u16) -> String {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+            t.draw(|f| self.s.draw(f, self.t)).unwrap();
+            t.backend().to_string()
         }
         fn say(&self) -> (Say, bool) {
             let (a, _, ready) = self.s.advice(self.t).unwrap();
@@ -713,11 +687,11 @@ mod tests {
             assert_eq!(a.say(), (Say::AskExchange, false)); // not yet
             a.hear("T46");
             assert_eq!(a.say(), (Say::Report, true));
-            assert!(a.s.screen(a.t).unwrap().contains("SEND  5NN TT1"));
+            assert!(a.screen(120).contains("SEND  5NN TT1"));
             a.key(b'\r');
             a.wait(4.0);
             a.hear("TU DL1A");
-            assert!(a.s.screen(a.t).unwrap().contains("Enter to log"));
+            assert!(a.screen(120).contains("Enter to log"));
             assert!(a.s.log.qsos.is_empty()); // only when the operator says so
             a.key(b'\r');
             let q = &a.s.log.qsos[0];
@@ -776,6 +750,20 @@ mod tests {
             a.hear("TU");
             a.key(b'l');
             assert_eq!(a.s.log.qsos[0].rcvd, "47");
+        });
+    }
+
+    #[test]
+    fn fits_the_terminal() {
+        with("sizes", |a| {
+            assert!(a.screen(120).contains("pick a station") && a.screen(80).contains("DL1A"));
+            a.key(DOWN);
+            a.key(b'\r');
+            assert!(a.screen(120).contains("Stations") && !a.screen(80).contains("Stations"));
+            for w in [80, 120] {
+                assert!(a.screen(w).contains("SEND  SQ5TK") && a.screen(w).contains("leave"), "{}", a.screen(w));
+            }
+            a.screen(10); // too small, but no crash
         });
     }
 

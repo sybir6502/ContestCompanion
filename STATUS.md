@@ -163,6 +163,8 @@ Lista stacji, wybór klawiszem 1-9, potem podpowiedź, co nadać. Operator nadaj
 kluczem i naciska Enter, gdy zaczyna. Klawisze są w README. Łączność wpisuje do logu
 tylko operator; log i Cabrillo zapisują się po każdej łączności.
 
+* Ekran: `live/ui.rs` (ratatui). Od 100 kolumn lista i łączność obok siebie, węziej
+  na zmianę.
 * Podpowiedź liczy się od nowa po każdym słowie. Pokazuje się po 1,5 s ciszy (2,5 s, gdy
   po naszym znaku albo 5NN powinno jeszcze coś przyjść), a od razu,
   gdy stacja nadała nasz znak, raport i pewną wymianę.
