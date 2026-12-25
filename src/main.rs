@@ -8,12 +8,14 @@ mod drill;
 mod feed;
 mod live;
 mod log;
+mod practice;
 mod qso;
 mod rank;
 mod report;
 mod rules;
 mod serial;
 mod sim;
+mod sound;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -40,6 +42,12 @@ enum Cmd {
         /// Start this many minutes into the recording
         #[arg(long, default_value_t = 5.0, requires = "replay")]
         skip: f64,
+        /// The recording itself, to hear its stations (iq.cs16 with its .meta)
+        #[arg(long, value_name = "PATH", requires = "replay")]
+        iq: Option<PathBuf>,
+        /// Practise without sound
+        #[arg(long, requires = "replay")]
+        mute: bool,
         /// Log to continue or begin (default: ~/.local/share/contest-companion, going on with one of the last two days)
         #[arg(long, value_name = "PATH")]
         log: Option<PathBuf>,
@@ -172,12 +180,18 @@ impl Common {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Live { skimmer, replay, skip, log, exchange, wpm, common } => {
+        Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, common } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
             let path = log.map_or_else(|| live::log_path(su.contest, replay.is_some(), now), Ok)?;
+            let practice = if replay.is_some() {
+                let sound = if mute { None } else { Some(sound::play(iq.as_deref())?) };
+                Some(practice::Practice::new(now as u64, su.contest == rules::Contest::Ttc, sound))
+            } else {
+                None
+            };
             let from = replay.map_or(live::Source::Skimmer(skimmer), |p| live::Source::File(p, skip.max(0.0)));
-            live::run(from, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?)
+            live::run(from, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?, practice)
         }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());

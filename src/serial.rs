@@ -39,17 +39,29 @@ fn elements(words: &[&str]) -> Vec<u8> {
     words.iter().map(|w| word(w)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").into_bytes()
 }
 
+/// Key down from, to, in dots.
+pub fn keying(text: &str) -> Vec<(usize, usize)> {
+    let mut v = Vec::new();
+    let mut t = 0;
+    for c in elements(&text.split(' ').collect::<Vec<_>>()) {
+        // A gap of one dot follows every element; between characters it is
+        // two longer, between words six.
+        match c {
+            b'|' => t += 2,
+            b' ' => t += 6,
+            _ => {
+                let n = if c == b'-' { 3 } else { 1 };
+                v.push((t, t + n));
+                t += n + 1;
+            }
+        }
+    }
+    v
+}
+
 /// How long it takes to send, in dots.
 pub fn length(text: &str) -> usize {
-    let e = elements(&text.split(' ').collect::<Vec<_>>());
-    // A gap inside a character follows every element; between characters it
-    // is two dots longer, between words six.
-    e.iter().map(|c| match c {
-        b'.' => 2,
-        b'-' => 4,
-        b'|' => 2,
-        _ => 6,
-    }).sum()
+    keying(text).last().map_or(0, |m| m.1)
 }
 
 /// The ways to send a number, with their shares: zeros in front or not, and
@@ -300,7 +312,7 @@ mod tests {
 
     #[test]
     fn length_in_dots() {
-        assert_eq!(length("PARIS PARIS"), 94); // 50 and 43, and the gap after the last dot
+        assert_eq!(length("PARIS PARIS"), 93); // 50 and 43
     }
 
     #[test]

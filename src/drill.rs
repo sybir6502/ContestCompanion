@@ -12,23 +12,23 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::io::Write;
 
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self) -> f64 {
+    pub fn next(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     }
-    fn chance(&mut self, p: f64) -> bool {
+    pub fn chance(&mut self, p: f64) -> bool {
         self.next() < p
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         ((self.next() * n as f64) as usize).min(n - 1)
     }
-    fn pick<'a, T: ?Sized>(&mut self, v: &[&'a T]) -> &'a T {
+    pub fn pick<'a, T: ?Sized>(&mut self, v: &[&'a T]) -> &'a T {
         v[self.below(v.len())]
     }
 }
@@ -36,7 +36,7 @@ impl Rng {
 /// Reception as measured on the recording: how often a call in the middle of
 /// a contact was read whole, cut in two, or wrong.
 #[derive(Clone, Copy)]
-struct Ear {
+pub struct Ear {
     name: &'static str,
     /// Per character of calls and other words, per digit of a number, per
     /// word, and stray characters per word.
@@ -46,7 +46,7 @@ struct Ear {
     stray: f64,
 }
 
-const EARS: [Ear; 4] = [
+pub const EARS: [Ear; 4] = [
     Ear { name: "perfect", wrong: 0.0, digit: 0.0, cut: 0.0, stray: 0.0 },
     Ear { name: "strong (over 25 dB)", wrong: 0.022, digit: 0.03, cut: 0.05, stray: 0.05 },
     Ear { name: "medium (12-25 dB)", wrong: 0.065, digit: 0.10, cut: 0.07, stray: 0.12 },
@@ -54,7 +54,7 @@ const EARS: [Ear; 4] = [
 ];
 
 impl Ear {
-    fn hear(&self, text: &str, r: &mut Rng) -> Vec<String> {
+    pub fn hear(&self, text: &str, r: &mut Rng) -> Vec<String> {
         let mut out = Vec::new();
         for w in text.split_whitespace() {
             let mut s = String::new();
@@ -106,14 +106,14 @@ fn garble(code: &str, r: &mut Rng) -> String {
 }
 
 /// What the station has just sent, and which replies to it are right.
-struct Over {
-    kind: &'static str,
-    text: String,
+pub struct Over {
+    pub kind: &'static str,
+    pub text: String,
     right: &'static [Say],
 }
 
 /// A number the way it is sent, often with cut digits.
-fn sent(exch: &str, r: &mut Rng) -> String {
+pub fn sent(exch: &str, r: &mut Rng) -> String {
     let cut = r.chance(0.5);
     exch.chars()
         .map(|c| match c {
@@ -125,26 +125,26 @@ fn sent(exch: &str, r: &mut Rng) -> String {
         .collect()
 }
 
-struct Station<'a> {
-    me: &'a str,
-    call: &'a str,
-    exch: String,
-    my_exch: String,
+pub struct Station<'a> {
+    pub me: &'a str,
+    pub call: &'a str,
+    pub exch: String,
+    pub my_exch: String,
     /// Another station calling at the same time, whose call shares a part
     /// with ours.
-    rival: Option<&'a str>,
-    others: &'a [&'a str],
+    pub rival: Option<&'a str>,
+    pub others: &'a [&'a str],
     /// It has read our call.
-    has_us: bool,
+    pub has_us: bool,
     /// It sends serial numbers: another one in every contact.
-    serial: bool,
+    pub serial: bool,
 }
 
 const ANSWER: &[Say] = &[Say::Report, Say::CallReport, Say::AskExchange];
 
 impl Station<'_> {
     /// Its contact with somebody else is over.
-    fn next_number(&mut self) {
+    pub fn next_number(&mut self) {
         if self.serial {
             self.exch = format!("{:03}", self.exch.parse::<u32>().unwrap_or(0) + 1);
         }
@@ -162,6 +162,20 @@ impl Station<'_> {
         let n = 2 + r.below(self.me.len() - 2);
         let i = [0, 0, self.me.len() - n, r.below(self.me.len() - n + 1)][r.below(4)];
         self.me[i..i + n].to_string()
+    }
+
+    /// What it sends after we have sent `last`.
+    pub fn after(&mut self, last: Say, r: &mut Rng) -> Over {
+        match last {
+            Say::Report | Say::CallReport | Say::Exchange if self.has_us => self.reported(r),
+            Say::AskExchange if self.has_us => {
+                let x = sent(&self.exch, r);
+                Over { kind: "its exchange again", text: format!("{x} {x}"), right: &[Say::Report, Say::CallReport, Say::AskExchange] }
+            }
+            // It waited for our report.
+            _ if self.has_us => self.answer("answers us again", r),
+            _ => self.called(r),
+        }
     }
 
     /// After our call.
@@ -343,16 +357,10 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
             let mut report = String::new();
             let mut end = "not finished";
             for _ in 0..12 {
-                let mut o = match last {
-                    _ if confirmed => Over { kind: "goes on without us", text: format!("CQ TEST {call} {call}"), right: &[Say::Nothing] },
-                    Say::Report | Say::CallReport | Say::Exchange if s.has_us => s.reported(&mut r),
-                    Say::AskExchange if s.has_us => {
-                        let x = sent(&s.exch, &mut r);
-                        Over { kind: "its exchange again", text: format!("{x} {x}"), right: &[Say::Report, Say::CallReport, Say::AskExchange] }
-                    }
-                    // It waited for our report.
-                    _ if s.has_us => s.answer("answers us again", &mut r),
-                    _ => s.called(&mut r),
+                let mut o = if confirmed {
+                    Over { kind: "goes on without us", text: format!("CQ TEST {call} {call}"), right: &[Say::Nothing] }
+                } else {
+                    s.after(last, &mut r)
                 };
                 if o.kind == "our call: CL?, SQ5?" && !confirmed {
                     s.has_us = true;

@@ -163,15 +163,20 @@ Lista stacji, wybór klawiszem 1-9, potem podpowiedź, co nadać. Operator nadaj
 kluczem i naciska Enter, gdy zaczyna. Klawisze są w README. Łączność wpisuje do logu
 tylko operator; log i Cabrillo zapisują się po każdej łączności.
 
-* Podpowiedź liczy się od nowa po każdym słowie. Pokazuje się po 1 s ciszy, a od razu,
+* Podpowiedź liczy się od nowa po każdym słowie. Pokazuje się po 1,5 s ciszy (2,5 s, gdy
+  po naszym znaku albo 5NN powinno jeszcze coś przyjść), a od razu,
   gdy stacja nadała nasz znak, raport i pewną wymianę.
 * Słowa, które dekoder odda po naciśnięciu Enter, a które skończyły się wcześniej,
   dopisywane są do poprzedniej odpowiedzi. Słowa z czasu naszego nadawania (`--wpm`)
   są pomijane.
 * Gdy stacja robi łączność z kimś innym, program czeka na `TU`, `TEST` albo `CQ`.
 * Sprawdzone testami i próbą na terminalu ze słowami z nagrania. **Z prawdziwą
-  łącznością jeszcze nie:** opóźnienie (ok. 1,5 s dekoder + 1 s ciszy) może być za duże.
-* `--replay slowa.jsonl --skip MIN`: ćwiczenie na nagraniu, nikt tam nie odpowiada.
+  łącznością jeszcze nie:** opóźnienie (ok. 1,5 s dekoder + 1,5 s ciszy) może być za duże.
+* **Ćwiczenia** (`--replay slowa.jsonl --iq iq.cs16 --skip MIN`; `practice.rs`,
+  `sound.rs`): wybraną stację słychać z nagrania, a od pierwszego wołania zastępuje ją
+  wymyślona z `drill`: odpowiada, dopytuje, bierze innych. Słychać też nasze
+  nadawanie (500 Hz, stacja 600 Hz). Słowa przychodzą po 1,5 s i z błędami dekodera.
+  W TTC strefy z nagrania zamieniane są na ekranie na numery.
 * Nagłówek Cabrillo jest uproszczony, przed wysłaniem logu trzeba go przejrzeć.
 
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:

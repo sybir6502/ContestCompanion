@@ -60,8 +60,19 @@ The log is saved after every contact (`~/.local/share/contest-companion/`, or
 `--log`), with a Cabrillo file next to it. Look through its header before sending it
 in. SP DX needs `--exchange` with your province, ARRL DX with your power.
 
-To practise, `--replay words.jsonl --skip 30` plays the words of a recording from its
-30th minute at normal speed. Nobody answers there, and the log is a separate one.
+To practise, play a recording of the band at normal speed, here from its 30th minute:
+
+```sh
+contest-companion live --contest ttc --mycall SP5XYZ --replay words.jsonl --iq iq.cs16 --skip 30
+```
+
+You hear the station you pick as it is on the recording (`--iq`; the `.meta` file has
+to be next to it). Once you press Enter to call it, it is replaced by a made-up one
+that answers you, asks back, errs and sometimes works somebody else first. Your own
+keying is heard too, at a lower pitch, and the program copies the answers with the
+delay and the errors of the real decoder. With `--contest ttc` the zones of the
+recording become serial numbers, but only on the screen. The log is a separate one.
+`--mute` is without sound; sound needs `aplay`.
 
 When the output is not a terminal, `live` only prints the list now and then.
 

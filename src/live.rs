@@ -6,6 +6,7 @@ use crate::copy::Copy;
 use crate::cty::Cty;
 use crate::feed::{Event, Word};
 use crate::log::{self, Log};
+use crate::practice::{Partner, Practice};
 use crate::qso::{Qso, Reply, Say, State};
 use crate::rank::{self, Choice, Outlook, Station};
 use crate::report::Setup;
@@ -21,7 +22,10 @@ use std::time::{Duration, Instant};
 /// minute the frequency of a channel moves by up to 70 Hz..
 const SAME_HZ: f64 = 100.0;
 /// After this silence a transmission is taken as over [s].
-const OVER: f64 = 1.0;
+const OVER: f64 = 1.5;
+/// The same when it has sent our call or 5NN, but not what has to follow:
+/// that is probably on its way through the decoder [s].
+const OVER_MORE_TO_COME: f64 = 2.5;
 /// Without an answer for this long after our call, call again [s].
 const NO_ANSWER: f64 = 5.0;
 
@@ -63,6 +67,11 @@ pub struct Session<'a> {
     contact: Option<Contact>,
     typing: Option<Typing>,
     pub note: String,
+    /// The stations we call are made up: what the recording has on their
+    /// frequency then is not heard.
+    practice: bool,
+    /// What we have just sent, and until when.
+    out: Option<(Say, f64)>,
 }
 
 fn words(v: &[String]) -> Vec<&str> {
@@ -82,7 +91,7 @@ impl<'a> Session<'a> {
             log.load(&su.cty, &path)?;
         }
         let copy = Copy::new(su.contest, me, &su.cty);
-        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, typing: None, note: String::new() })
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, typing: None, note: String::new(), practice: false, out: None })
     }
 
     fn cty(&self) -> &'a Cty {
@@ -117,9 +126,25 @@ impl<'a> Session<'a> {
     pub fn event(&mut self, e: &Event) {
         self.copy.tick(e.t());
         if let Event::Word(w) = e {
+            if self.practice && self.contact.as_ref().is_some_and(|c| c.called && (c.freq_hz - w.freq_hz).abs() < SAME_HZ) {
+                return;
+            }
             self.copy.feed(w);
             self.word(w);
         }
+    }
+
+    /// The station we call, as a made-up one would begin.
+    fn partner(&self, now: f64) -> Option<Partner> {
+        let c = self.contact.as_ref()?;
+        let field = self.su.contest.field(&self.log.me, self.cty().lookup(&c.call)?)?;
+        let serial = field == Field::Serial;
+        let exch = match self.copy.expects(&c.call, now) {
+            Some(x) => Some(x.trim_start_matches('~').to_string()),
+            None => self.su.contest.guess(self.cty().lookup(&c.call)?),
+        };
+        let snr_db = self.station(now).map_or(25.0, |s| s.snr_db);
+        Some(Partner { me: self.su.mycall.clone(), call: c.call.clone(), freq_hz: c.freq_hz, snr_db, exch, my_exch: self.my_exchange(), serial })
     }
 
     /// A word on the frequency of the contact.
@@ -198,7 +223,10 @@ impl<'a> Session<'a> {
             return Some((a, q, true));
         }
         let a = q.over(&words(&c.words));
-        let ready = now - c.last_word > OVER || (a.say == Say::Report && a.sure) || q.state == State::Done;
+        let called = || c.words.concat().contains(&self.su.mycall);
+        let more = (a.say == Say::AskExchange && q.got.is_none()) || (a.say == Say::Call && q.state == State::Called && called());
+        let silence = if more { OVER_MORE_TO_COME } else { OVER };
+        let ready = now - c.last_word > silence || (a.say == Say::Report && a.sure) || q.state == State::Done;
         Some((a, q, ready))
     }
 
@@ -244,6 +272,7 @@ impl<'a> Session<'a> {
         c.qso.sent(say);
         c.called = true;
         c.until = now + units as f64 * 1.2 / self.wpm;
+        self.out = Some((say, c.until));
     }
 
     /// Log the contact. The operator asks for it.
@@ -526,7 +555,7 @@ pub enum Source {
 }
 
 /// On a terminal: the screen and the keys. Else only the list, now and then.
-pub fn run(from: Source, mut s: Session) -> Result<()> {
+pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let feed = tx.clone();
     std::thread::spawn(move || match from {
@@ -538,6 +567,7 @@ pub fn run(from: Source, mut s: Session) -> Result<()> {
             }
         }
     });
+    s.practice = practice.is_some();
     let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let _raw = if full { Some(RawKeys::new()?) } else { None };
     if full {
@@ -564,25 +594,41 @@ pub fn run(from: Source, mut s: Session) -> Result<()> {
     let mut next = 0.0;
     loop {
         let mut touched = false;
-        let got = rx.recv_timeout(Duration::from_millis(200));
+        let got = rx.recv_timeout(Duration::from_millis(100));
         let now = clock.map_or(0.0, |(t, i)| t + i.elapsed().as_secs_f64());
         match got {
             Ok(In::Feed(e)) => {
                 clock = Some((e.t(), Instant::now()));
-                s.event(&e);
+                match (e, &mut practice) {
+                    (Event::Word(w), Some(p)) => p.renumber(w).into_iter().for_each(|w| s.event(&Event::Word(w))),
+                    (e, _) => s.event(&e),
+                }
             }
             Ok(In::Note(n)) if full => s.note = n,
             Ok(In::Note(n)) => eprintln!("{n}"),
             Ok(In::Key(k)) => {
                 touched = true;
+                let at = |s: &Session| s.contact.as_ref().map(|c| (c.call.clone(), c.freq_hz));
+                let before = at(&s);
                 if !s.key(k, now)? {
                     return Ok(());
+                }
+                if let Some(p) = &mut practice {
+                    if at(&s) != before {
+                        p.tune(at(&s).map(|c| c.1), now);
+                    }
+                    if let Some((say, until)) = s.out.take() {
+                        p.sent(say, &s.text(say), s.wpm, now, until, || s.partner(now));
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         let now = clock.map_or(0.0, |(t, i)| t + i.elapsed().as_secs_f64());
+        for w in practice.iter_mut().flat_map(|p| p.poll(now)) {
+            s.word(&w);
+        }
         if full {
             if touched || drawn.elapsed() > Duration::from_millis(200) {
                 drawn = Instant::now();
@@ -662,7 +708,10 @@ mod tests {
             a.wait(3.0);
             a.hear("SQ5TK");
             assert!(!a.say().1); // more may follow
-            a.hear("5NN T46");
+            a.hear("5NN");
+            a.wait(1.6);
+            assert_eq!(a.say(), (Say::AskExchange, false)); // not yet
+            a.hear("T46");
             assert_eq!(a.say(), (Say::Report, true));
             assert!(a.s.screen(a.t).unwrap().contains("SEND  5NN TT1"));
             a.key(b'\r');
@@ -709,15 +758,15 @@ mod tests {
             a.key(b'\r');
             a.wait(3.0);
             a.hear("SP4Z 5NN T46");
-            a.wait(1.5);
+            a.wait(1.6);
             assert_eq!(a.say(), (Say::Nothing, true));
             a.hear("TU DL1A");
-            a.wait(1.5);
+            a.wait(1.6);
             assert_eq!(a.say(), (Say::Call, true));
             a.key(b'\r');
             a.wait(3.0);
             a.hear("SQ5?");
-            a.wait(1.5);
+            a.wait(1.6);
             assert_eq!(a.say(), (Say::Call, true));
             a.key(b'\r');
             a.wait(3.0);
