@@ -44,7 +44,7 @@ impl Log {
     pub fn new_mults(&self, freq_hz: f64, call: &str, p: &Place, exch: Option<&str>) -> Vec<String> {
         let Some(b) = band(freq_hz) else { return Vec::new() };
         let b = self.mult_band(b);
-        let mut m = self.contest.mults(call, p, exch);
+        let mut m = self.contest.mults(&self.me, call, p, exch);
         m.retain(|m| !self.mults.contains(&(b, m.clone())));
         m
     }
@@ -58,7 +58,7 @@ impl Log {
         {
             let rcvd = Some(q.rcvd.as_str()).filter(|r| !r.is_empty());
             self.points += self.contest.points(&self.me, &q.call, p, rcvd, b, q.t);
-            for m in self.contest.mults(&q.call, p, rcvd) {
+            for m in self.contest.mults(&self.me, &q.call, p, rcvd) {
                 self.mults.insert((self.mult_band(b), m));
             }
         }
@@ -107,16 +107,7 @@ impl Log {
     }
 
     pub fn cabrillo(&self, mycall: &str, category: &str) -> String {
-        let name = match self.contest {
-            Contest::Cqww => "CQ-WW-CW",
-            Contest::Arrldx => "ARRL-DX-CW",
-            Contest::Spdx => "SPDXC",
-            Contest::Ttc => "TTC-SPCWC",
-            Contest::Ninea => "9A-DX", // not checked: the rules do not name it
-            Contest::Xmas => "XMAS", // from contestcalendar.com: the rules do not name it
-            Contest::Wpx => "CQ-WPX-CW",
-            Contest::Iaru => "IARU-HF", // the same
-        };
+        let name = self.contest.cabrillo();
         let mut s = format!(
             "START-OF-LOG: 3.0\nCONTEST: {name}\nCALLSIGN: {mycall}\nCATEGORY-ASSISTED: ASSISTED\n{category}CLAIMED-SCORE: {}\nCREATED-BY: ContestCompanion {}\n",
             self.score(),
@@ -184,7 +175,7 @@ mod tests {
     #[test]
     fn counts_the_score() {
         let c = Cty::parse(SAMPLE);
-        let mut l = Log::new(Contest::Cqww, c.lookup("SQ5TK").unwrap().clone());
+        let mut l = Log::new(Contest::built_in("cqww"), c.lookup("SQ5TK").unwrap().clone());
         let q = |f: f64, call: &str, r: &str| Qso { t: 1_797_688_876.0, freq_hz: f, call: call.into(), sent: "15".into(), rcvd: r.into() };
         assert_eq!(l.new_mults(7e6, "DL1A", c.lookup("DL1A").unwrap(), None).len(), 2);
         l.add(&c, q(7_010e3, "DL1A", "14"));
@@ -200,7 +191,7 @@ mod tests {
     #[test]
     fn saves_and_takes_back() {
         let c = Cty::parse(SAMPLE);
-        let new = || Log::new(Contest::Ttc, c.lookup("SQ5TK").unwrap().clone());
+        let new = || Log::new(Contest::built_in("ttc"), c.lookup("SQ5TK").unwrap().clone());
         let mut l = new();
         for (call, n) in [("DL1A", "1"), ("SP4Z", "2")] {
             l.add(&c, Qso { t: 1_798_572_600.0, freq_hz: 7_020e3, call: call.into(), sent: n.into(), rcvd: "7".into() });
@@ -220,7 +211,7 @@ mod tests {
     #[test]
     fn ttc_counts_a_station_again_every_quarter() {
         let c = Cty::parse(SAMPLE);
-        let mut l = Log::new(Contest::Ttc, c.lookup("SQ5TK").unwrap().clone());
+        let mut l = Log::new(Contest::built_in("ttc"), c.lookup("SQ5TK").unwrap().clone());
         let t0 = 1_798_572_600.0; // 2026-12-29 19:30 UTC
         assert_eq!(utc(t0), ("2026-12-29".to_string(), "1930".to_string()));
         let mut add = |min: f64, f: f64, call: &str| {

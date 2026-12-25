@@ -401,8 +401,13 @@ impl Qso {
 mod tests {
     use super::*;
 
+    fn county() -> Field {
+        let c = crate::cty::Cty::parse(crate::cty::SAMPLE);
+        crate::rules::Contest::built_in("ninea").field(c.lookup("SQ5TK").unwrap(), c.lookup("9A1A").unwrap()).unwrap()
+    }
+
     fn qso() -> Qso {
-        Qso::new("SQ5TK", "9A5KV", "28", Field::County, None)
+        Qso::new("SQ5TK", "9A5KV", "28", county(), None)
     }
 
     fn says(q: &mut Qso, text: &str) -> (Say, bool) {
@@ -464,7 +469,7 @@ mod tests {
         assert_eq!(says(&mut q, "DU DU"), (Say::Report, true));
         assert_eq!(q.exchange(), Some("DU"));
         // Not when it is known from its other contacts.
-        let mut q = Qso::new("SQ5TK", "9A5KV", "28", Field::County, Some("DU".into()));
+        let mut q = Qso::new("SQ5TK", "9A5KV", "28", county(), Some("DU".into()));
         assert_eq!(says(&mut q, "SQ5TK 5NN E"), (Say::Report, true));
     }
 

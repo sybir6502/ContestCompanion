@@ -1,0 +1,37 @@
+# Rules of 2026, checked 2026-12-25: https://www.cqwpx.com/rules.htm
+name = "CQ World Wide WPX CW (prefixes)"
+cabrillo = "CQ-WPX-CW"
+multipliers_per_band = false
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+when = { own_country = true }
+points = 1
+
+[[points]]
+when = { own_continent = false, bands = ["160m", "80m", "40m"] }
+points = 6
+
+[[points]]
+when = { own_continent = false }
+points = 3
+
+[[points]]
+when = { our_continent = "NA", bands = ["160m", "80m", "40m"] }
+points = 4
+
+[[points]]
+when = { our_continent = "NA" }
+points = 2
+
+[[points]]
+when = { bands = ["160m", "80m", "40m"] }
+points = 2
+
+[[points]]
+points = 1
+
+[[multipliers]]
+count = "prefix"

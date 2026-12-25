@@ -18,6 +18,10 @@ Contests it knows, as seen from Europe:
 | `xmas` | DARC Christmas contest, 26 December | from Germany the DOK or `NM`, else a number |
 | `ttc` | Tuesday's Telegraphy Contest | number |
 
+The rules are in files, `contests/*.toml`, so a contest can be added or changed without
+programming: see [`contests/README.md`](contests/README.md).
+`contest-companion contests` lists all there are.
+
 Where we send neither a number nor our zone, say what: `--exchange`. Special DOKs
 (`25SCPO`) are not recognized by the program; type them in with `e`.
 

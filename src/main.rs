@@ -32,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List the contests, or show the rules of one as a file to begin another with
+    Contests { name: Option<String> },
     /// Listen to a running skimmer and show whom to call
     Live {
         /// Where the skimmer serves its words (skimmer decode --words-port 7373 --audio-port 7374: the sound is on the next port). Several, e.g. one per band: say it again for each
@@ -131,8 +133,9 @@ struct SimArgs {
 
 #[derive(Args)]
 struct Common {
-    #[arg(long, value_enum)]
-    contest: rules::Contest,
+    /// Name of the contest (`contest-companion contests` lists them), or a file with its rules
+    #[arg(long, value_name = "NAME")]
+    contest: String,
     /// Our callsign
     #[arg(long)]
     mycall: String,
@@ -168,10 +171,13 @@ impl Common {
             Some(p) => eprintln!("{}: {} calls", p.display(), calls::load_scp(&p).with_context(|| p.display().to_string())?),
             None => eprintln!("No MASTER.SCP: calls are not checked, expect more false ones"),
         }
+        let cty = cty::Cty::load(&cty)?;
+        let mycall = self.mycall.to_uppercase();
         Ok(report::Setup {
-            contest: self.contest,
-            cty: cty::Cty::load(&cty)?,
-            mycall: self.mycall.to_uppercase(),
+            contest: rules::Contest::load(&self.contest, &cty)?,
+            me: cty.lookup(&mycall).with_context(|| format!("{mycall}: country unknown"))?.clone(),
+            cty,
+            mycall,
             goal_points: self.goal_points,
             goal_mults: self.goal_mults,
             every: self.every,
@@ -181,6 +187,10 @@ impl Common {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
+        Cmd::Contests { name } => {
+            print!("{}", name.map_or_else(|| Ok(rules::list()), |n| rules::text(&n))?);
+            Ok(())
+        }
         Cmd::Live { skimmer, replay, skip, iq, mute, log, exchange, wpm, common } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
             let su = common.setup()?;
@@ -189,7 +199,7 @@ fn main() -> Result<()> {
             let silent = replay.is_some() && !mute && iq.is_none();
             let practice = if replay.is_some() {
                 let sound = if mute { None } else { Some(sound::play(iq.map_or(sound::Band::None, sound::Band::File))?) };
-                Some(practice::Practice::new(now as u64, matches!(su.contest, rules::Contest::Ttc | rules::Contest::Wpx), sound))
+                Some(practice::Practice::new(now as u64, su.contest.all_numbers(), sound))
             } else {
                 None
             };

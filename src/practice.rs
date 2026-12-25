@@ -76,7 +76,7 @@ impl Practice {
     #[allow(clippy::too_many_arguments)]
     fn make(&mut self, me: &str, call: &str, freq_hz: f64, snr_db: f32, exch: Option<String>, my_exch: &str, field: Field) {
         let serial = field.is_serial();
-        let exch = exch.unwrap_or_else(|| if serial { (5 + self.r.below(120)).to_string() } else { self.r.pick(field.examples()).to_string() });
+        let exch = exch.unwrap_or_else(|| if serial { (5 + self.r.below(120)).to_string() } else { self.r.pick(&field.examples()).to_string() });
         let pad = |x: &str| if serial { format!("{x:0>3}") } else { x.to_string() };
         let mut others: Vec<&'static str> = Vec::new();
         if !self.others.is_empty() {

@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn order_of_calling() {
         let cty = Cty::parse(SAMPLE);
-        let mut log = Log::new(Contest::Cqww, cty.lookup("SQ5TK").unwrap().clone());
+        let mut log = Log::new(Contest::built_in("cqww"), cty.lookup("SQ5TK").unwrap().clone());
         let o = Outlook { goal_points: 1000.0, goal_mults: 150.0, done: 0.0 };
         let t = 1_797_688_876.0;
         let calls = |log: &Log, s: &[Station]| rank(s, log, &cty, &o, t).into_iter().map(|c| c.station.call).collect::<Vec<_>>();

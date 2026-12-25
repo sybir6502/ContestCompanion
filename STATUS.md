@@ -204,7 +204,20 @@ i filtrem pasmowym. Skimmery wspólne w sieci lokalnej.
   informacja „nadaję” dla skimmera, spoty z RBN/klastra jako zapas, strojenie
   i kluczowanie radia (FTX-1: dwa porty USB, CAT i CW).
 
-## Zawody w `rules.rs`
+## Zawody (`contests/*.toml`, `rules.rs`)
+
+Od 2026-12-25 reguły zawodów są w plikach TOML, opis formatu po angielsku:
+`contests/README.md`. Pliki są wbudowane w program; własne w
+`~/.config/contest-companion/contests/` dodają zawody albo zastępują wbudowane.
+`rules.rs` wczytuje je i ma to, co jest algorytmem (skrócone cyfry, prefiks WPX,
+kształt DOK-a, stacje HQ). Błąd w pliku zatrzymuje program przy starcie.
+
+Sprawdzone z wersją, która miała reguły w kodzie: 8 zawodów, 5 krajów operatora, ok. 2200
+znaków z MASTER.SCP; wymiana, punkty, mnożniki, pasma i godziny co do jednego takie same,
+tak samo wyniki `drill`, `report` i `simulate`. Potem poprawiony prefiks Kuby (`CM`)
+na liście towarzystw IARU.
+
+Nowe zawody: plik w `contests/`, wpis w `BUILT_IN` w `rules.rs` i test punktów.
 
 2026-12-25 doszły DARC XMAS, CQ WPX CW i IARU HF, z oficjalnych regulaminów (XMAS
 i WPX z 2026 r., IARU w wersji 1.21). Wyniki `drill` dla TTC, 9A DX i CQ WW oraz `report`
@@ -232,7 +245,7 @@ zawodów niesprawdzone.
 | średnia | 93% | 94% | 95% |
 | słaba | 82% | 87% | 78% |
 
-Dalej w kolejce: SAC, LZ DX, OK-OM DX, HA DX, RDXC, EUHFC, WAE (z QTC, najtrudniejsze).
+Dalej w kolejce: SAC, LZ DX, OK-OM DX, HA DX, RDXC, EUHFC, WAE (QTC trzeba dopisać w kodzie).
 
 ## Do zrobienia
 

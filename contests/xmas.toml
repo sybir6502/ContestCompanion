@@ -1,0 +1,29 @@
+# Rules of 2026, checked 2026-12-25:
+# https://www.darc.de/der-club/referate/conteste/weihnachtswettbewerb/rules
+name = "DARC Christmas contest, 26 December, 80 and 40 m"
+cabrillo = "XMAS" # from contestcalendar.com: the rules do not name it
+start = "08:30"
+minutes = 150
+segments = [[3510, 3560], [7010, 7040]]
+moves_on = true # who called CQ has to leave the frequency after the contact
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["DL"] }
+receive = "dok"
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+points = 1
+
+# The rules do not say what a prefix is: taken as in WPX.
+[[multipliers]]
+count = "prefix"
+
+[[multipliers]]
+when = { country = ["DL"] }
+count = "exchange"
+label = "DOK"
+except = ["NM"]

@@ -418,7 +418,7 @@ impl<'a> Copy<'a> {
             return None; // another one every time: see `forecast`
         }
         self.majority(call).or_else(|| {
-            let g = self.contest.guess(call, self.cty.lookup(call)?)?;
+            let g = self.contest.guess(&self.me, call, self.cty.lookup(call)?)?;
             self.readings.get(call)?.iter().any(|r| r.exch == g).then_some(g)
         })
     }
@@ -529,32 +529,32 @@ mod tests {
     #[test]
     fn both_sides_of_a_contact() {
         assert_eq!(
-            run(Contest::Ninea, "CQ TEST DL1A DL1A SP4Z SP4Z 5NN 28 R 5NN 28 TU DL1A JA1A JA1A 5NN 28 5NN 45 TU"),
+            run(Contest::built_in("ninea"), "CQ TEST DL1A DL1A SP4Z SP4Z 5NN 28 R 5NN 28 TU DL1A JA1A JA1A 5NN 28 5NN 45 TU"),
             [r("DL1A", "28", true), r("SP4Z", "28", false), r("DL1A", "28", true), r("JA1A", "45", false)]
         );
     }
 
     #[test]
     fn croatian_county_and_glued_words() {
-        assert_eq!(run(Contest::Ninea, "TEST 9A1A 9A1A DL1A DL1A5NNZG 5NN28"), [r("9A1A", "ZG", true), r("DL1A", "28", false)]);
+        assert_eq!(run(Contest::built_in("ninea"), "TEST 9A1A 9A1A DL1A DL1A5NNZG 5NN28"), [r("9A1A", "ZG", true), r("DL1A", "28", false)]);
     }
 
     #[test]
     fn as_the_decoder_really_reads_them() {
         // From the recording of 2026-12-19: 5NN read as 5C, gaps in 28.
-        assert_eq!(run(Contest::Ninea, "TEST DL1A SP4Z 5C28 5 NN 2 8 E E TU DL1A"), [r("DL1A", "28", true), r("SP4Z", "28", false)]);
-        assert_eq!(run(Contest::Ninea, "TU DL1A TEST JA1AX* 5NN 28 _ _ _ TU DL1A"), [r("DL1A", "28", true)]);
-        assert_eq!(run(Contest::Ninea, "TEST DL1A SP4Z 5NN U D TU"), [r("DL1A", "28", true)]);
-        assert_eq!(run(Contest::Ttc, "TEST TTC DL1A TEST DL1A SP4Z ENN T A N TU"), [r("DL1A", "19", true)]);
+        assert_eq!(run(Contest::built_in("ninea"), "TEST DL1A SP4Z 5C28 5 NN 2 8 E E TU DL1A"), [r("DL1A", "28", true), r("SP4Z", "28", false)]);
+        assert_eq!(run(Contest::built_in("ninea"), "TU DL1A TEST JA1AX* 5NN 28 _ _ _ TU DL1A"), [r("DL1A", "28", true)]);
+        assert_eq!(run(Contest::built_in("ninea"), "TEST DL1A SP4Z 5NN U D TU"), [r("DL1A", "28", true)]);
+        assert_eq!(run(Contest::built_in("ttc"), "TEST TTC DL1A TEST DL1A SP4Z ENN T A N TU"), [r("DL1A", "19", true)]);
         // Noise after a number is not part of it.
-        assert_eq!(run(Contest::Ttc, "TEST TTC DL1A TEST DL1A SP4Z 5NN 4 6 E TU"), [r("DL1A", "46", true)]);
+        assert_eq!(run(Contest::built_in("ttc"), "TEST TTC DL1A TEST DL1A SP4Z 5NN 4 6 E TU"), [r("DL1A", "46", true)]);
     }
 
     #[test]
     fn the_call_before_test_owns_the_frequency() {
         // LZ4A sends "LZ4A LZ4A TEST"; DL1A and JA1A call it, twice each.
         assert_eq!(
-            run(Contest::Ninea, "SP4Z SP4Z TEST DL1A DL1A 5NN 28 TU SP4Z SP4Z TEST JA1A JA1A 5NN 28 _ TU SP4Z TEST"),
+            run(Contest::built_in("ninea"), "SP4Z SP4Z TEST DL1A DL1A 5NN 28 TU SP4Z SP4Z TEST JA1A JA1A 5NN 28 _ TU SP4Z TEST"),
             [r("SP4Z", "28", true), r("SP4Z", "28", true)]
         );
     }
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn number_to_expect() {
         let cty = Cty::parse(SAMPLE);
-        let mut c = Copy::new(Contest::Ttc, cty.lookup("SQ5TK").unwrap().clone(), &cty);
+        let mut c = Copy::new(Contest::built_in("ttc"), cty.lookup("SQ5TK").unwrap().clone(), &cty);
         // 1945 UTC; the 7 of T47 is read as 8.
         let start = 86400.0 * 20_000.0 + 19.75 * 3600.0;
         let text = "TEST DL1A DL1A SP4Z 5NN T45 5NN T12 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ JA1A 5NN T46 5NN TT3 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ 9A1A 5NN T48 5NN T21 TU DL1A TEST";
@@ -576,16 +576,16 @@ mod tests {
 
     #[test]
     fn no_guess_without_a_runner() {
-        assert_eq!(run(Contest::Ninea, "SP4Z 5NN 28 TU"), []);
+        assert_eq!(run(Contest::built_in("ninea"), "SP4Z 5NN 28 TU"), []);
     }
 
     #[test]
     fn doks_and_moving_on() {
         let r = |c: &str, e: &str, k| (c.to_string(), e.to_string(), k);
-        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NN D23 SP4Z 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
-        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NND23 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
-        assert_eq!(run(Contest::Xmas, "TEST DL1A SP4Z 5NN D 2 3 5NN 17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
-        assert_eq!(run(Contest::Xmas, "TEST SP4Z DL1A 5NN 17 R 5NN NM TU"), [r("SP4Z", "17", true), r("DL1A", "NM", false)]);
+        assert_eq!(run(Contest::built_in("xmas"), "TEST DL1A SP4Z 5NN D23 SP4Z 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::built_in("xmas"), "TEST DL1A SP4Z 5NND23 5NN T17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::built_in("xmas"), "TEST DL1A SP4Z 5NN D 2 3 5NN 17 TU"), [r("DL1A", "D23", true), r("SP4Z", "17", false)]);
+        assert_eq!(run(Contest::built_in("xmas"), "TEST SP4Z DL1A 5NN 17 R 5NN NM TU"), [r("SP4Z", "17", true), r("DL1A", "NM", false)]);
         // It has to leave after the contact, but not in other contests.
         let cty = Cty::parse(SAMPLE);
         let left = |contest, text: &str| {
@@ -596,10 +596,10 @@ mod tests {
             c.stations(20.0).into_iter().map(|s| s.call).collect::<Vec<_>>()
         };
         let one = "TEST DL1A SP4Z 5NN D23 TU 5NN T17 TU";
-        assert_eq!(left(Contest::Xmas, "TEST DL1A SP4Z 5NN D23 TU 5NN T17"), ["DL1A"]);
-        assert!(left(Contest::Xmas, one).is_empty());
-        assert_eq!(left(Contest::Ttc, one), ["DL1A"]);
+        assert_eq!(left(Contest::built_in("xmas"), "TEST DL1A SP4Z 5NN D23 TU 5NN T17"), ["DL1A"]);
+        assert!(left(Contest::built_in("xmas"), one).is_empty());
+        assert_eq!(left(Contest::built_in("ttc"), one), ["DL1A"]);
         // The other one takes the frequency.
-        assert_eq!(left(Contest::Xmas, &format!("{one} TEST SP4Z SP4Z")), ["SP4Z"]);
+        assert_eq!(left(Contest::built_in("xmas"), &format!("{one} TEST SP4Z SP4Z")), ["SP4Z"]);
     }
 }

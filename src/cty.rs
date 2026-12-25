@@ -107,6 +107,11 @@ impl Cty {
         self.zones.get(&p.entity).map_or(&[], |z| z)
     }
 
+    /// Whether there is a country with this main prefix.
+    pub fn has(&self, entity: &str) -> bool {
+        self.zones.contains_key(entity)
+    }
+
     fn by_prefix(&self, s: &str) -> Option<&Place> {
         (1..=s.len().min(self.longest)).rev().find_map(|n| self.prefixes.get(s.get(..n)?))
     }

@@ -1,0 +1,130 @@
+# Rules 1.21, checked 2026-12-25:
+# https://contests.arrl.org/ContestRules/IARU-HF-Rules.pdf
+name = "IARU HF World Championship"
+cabrillo = "IARU-HF" # from contestcalendar.com
+multipliers_per_band = true
+
+[[exchange]]
+receive = "itu zone or society"
+
+[[points]]
+when = { headquarters = true }
+points = 1
+
+[[points]]
+when = { own_itu_zone = true }
+points = 1
+
+[[points]]
+when = { own_continent = true }
+points = 3
+
+[[points]]
+points = 5
+
+[[multipliers]]
+when = { headquarters = true }
+count = "society"
+label = "HQ"
+
+[[multipliers]]
+when = { headquarters = false }
+count = "itu zone"
+
+# What officials send, and NU1AW.
+[lists]
+officials = ["AC", "R1", "R2", "R3", "IARU"]
+
+# Members of the IARU by country (iaru.org, 2026-12-25). The first one is what
+# a headquarters station is expected to send.
+[societies]
+SP = ["PZK"]
+DL = ["DARC"]
+OE = ["OEVSV", "OVSV"]
+ON = ["UBA"]
+LZ = ["BFRA"]
+VE = ["RAC"]
+BY = ["CRAC"]
+OZ = ["EDR"]
+ES = ["ERAU"]
+OH = ["SRAL"]
+F = ["REF"]
+SV = ["RAAG"]
+OK = ["CRK", "CRC"]
+G = ["RSGB"]
+HA = ["MRASZ"]
+TF = ["IRA"]
+EI = ["IRTS"]
+4X = ["IARC"]
+I = ["ARI"]
+JA = ["JARL"]
+YL = ["LRAL"]
+LY = ["LRMD"]
+LX = ["RL"]
+9H = ["MARL"]
+ER = ["ARM"]
+HS = ["RAST"]
+PA = ["VERON"]
+ZL = ["NZART"]
+LA = ["NRRL"]
+CT = ["REP"]
+HL = ["KARL"]
+YO = ["FRR"]
+UA = ["SRR"]
+UA9 = ["SRR"]
+YU = ["SRS"]
+OM = ["SZR"]
+S5 = ["ZRS"]
+ZS = ["SARL"]
+EA = ["URE"]
+SM = ["SSA"]
+HB = ["USKA"]
+TA = ["TRAC"]
+K = ["ARRL"]
+UR = ["UARL"]
+YV = ["RCV"]
+VK = ["WIA"]
+9A = ["HRS"]
+E7 = ["ARABIH"]
+PY = ["LABRE"]
+LU = ["RCA"]
+CE = ["RCCH"]
+XE = ["FMRE"]
+VU = ["ARSI"]
+4L = ["NARG"]
+EK = ["FRRA"]
+UN = ["KFRR"]
+EU = ["BFRR"]
+Z3 = ["RSM"]
+4O = ["MARP"]
+T7 = ["ARRSM"]
+HB0 = ["AFVL"]
+C3 = ["URA"]
+5B = ["CARS"]
+BV = ["CTARL"]
+VR = ["HARTS"]
+YB = ["ORARI"]
+9M2 = ["MARTS"]
+9V = ["SARTS"]
+CX = ["RCU"]
+HK = ["LCRA"]
+OA = ["RCP"]
+ZP = ["RCP"]
+TI = ["RCCR"]
+CM = ["FRC"]
+A4 = ["ROARS"]
+A6 = ["EARS"]
+A7 = ["QARS"]
+9K = ["KARS"]
+HZ = ["SARS"]
+SU = ["ERASD"]
+CN = ["ARRAM"]
+3V = ["ARAT"]
+3A = ["ARM"]
+OY = ["FRA"]
+Z6 = ["SHRAK"]
+EX = ["ARUKR"]
+JT = ["MRSF"]
+DU = ["PARA"]
+HI = ["RCD"]
+ZA = ["AARA"]

@@ -3,7 +3,6 @@
 use super::{Session, Typing};
 use crate::log::utc_hms;
 use crate::qso::{Say, State};
-use crate::rules::Contest;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -62,12 +61,17 @@ impl Session<'_> {
     fn head(&self, now: f64) -> Line<'static> {
         let time = if now > 0.0 { format!(" {} UTC ", utc_hms(now)) } else { " waiting for the skimmer ".into() };
         let mut v = vec![Span::from(time).black().on_cyan().bold()];
-        if let Some(m) = self.su.contest.minutes(now).filter(|m| self.su.contest == Contest::Ttc && *m < 60.0) {
-            let left = ((15.0 - m % 15.0) * 60.0) as u32;
-            v.push(format!("  part {}/4, {}:{:02} left", (m / 15.0) as u32 + 1, left / 60, left % 60).into());
-        }
-        if let Some(left) = self.su.contest.minutes(now).filter(|_| self.su.contest == Contest::Xmas).map(|m| 150.0 - m).filter(|l| *l > 0.0) {
-            v.push(format!("  {:.0} min left", left.ceil()).into());
+        let k = self.su.contest;
+        if let (Some(m), Some(long)) = (k.minutes(now), k.length())
+            && m < long
+        {
+            v.push(match k.part() {
+                Some(part) => {
+                    let left = ((part - m % part) * 60.0) as u32;
+                    format!("  part {}/{:.0}, {}:{:02} left", (m / part) as u32 + 1, (long / part).ceil(), left / 60, left % 60).into()
+                }
+                None => format!("  {:.0} min left", (long - m).ceil()).into(),
+            });
         }
         v.push(format!("  {}  ", self.log.summary()).bold());
         v.push(format!("next {}", self.my_code()).green());

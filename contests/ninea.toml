@@ -1,0 +1,59 @@
+# Rules of 2026, checked 2026-12-25.
+name = "9A DX (Croatian DX)"
+cabrillo = "9A-DX" # from contestcalendar.com
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["9A"] }
+receive = "county"
+
+[[exchange]]
+receive = "itu zone"
+
+[[points]]
+when = { country = ["9A"], bands = ["160m", "80m", "40m"] }
+points = 10
+
+[[points]]
+when = { country = ["9A"] }
+points = 6
+
+[[points]]
+when = { own_continent = false, bands = ["160m", "80m", "40m"] }
+points = 6
+
+[[points]]
+when = { own_continent = false }
+points = 3
+
+[[points]]
+when = { bands = ["160m", "80m", "40m"] }
+points = 2
+
+[[points]]
+points = 1
+
+[[bonus]]
+start = "Sat 23:00"
+end = "Sun 05:00"
+points = 2
+
+[[multipliers]]
+count = "country"
+
+[[multipliers]]
+when = { country = ["9A"] }
+count = "exchange"
+label = "county"
+
+[[multipliers]]
+when = { not_country = ["9A"] }
+count = "itu zone"
+
+# Counties by car registration code.
+[lists]
+county = [
+    "BJ", "BM", "CK", "DA", "DE", "DJ", "DU", "GS", "IM", "KA", "KC", "KR", "KT", "KZ", "MA", "NA",
+    "NG", "OG", "OS", "PU", "PZ", "RI", "SB", "SI", "SK", "SL", "ST", "VK", "VT", "VU", "VZ", "ZD",
+    "ZG", "ZU",
+]

@@ -1,0 +1,28 @@
+# Rules of 2026, checked 2026-12-25.
+name = "CQ World Wide DX CW"
+cabrillo = "CQ-WW-CW"
+multipliers_per_band = true
+
+[[exchange]]
+receive = "cq zone"
+
+[[points]]
+when = { own_country = true }
+points = 0
+
+[[points]]
+when = { own_continent = false }
+points = 3
+
+[[points]]
+when = { our_continent = "NA" }
+points = 2
+
+[[points]]
+points = 1
+
+[[multipliers]]
+count = "cq zone"
+
+[[multipliers]]
+count = "country"

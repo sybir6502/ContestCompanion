@@ -1,0 +1,17 @@
+# Rules 20261201_01, checked 2026-12-25
+name = "Tuesday's Telegraphy Contest of the SP CW Club, weekly"
+cabrillo = "TTC-SPCWC"
+start = "19:30"
+minutes = 60
+part = 15 # a station counts once per band in every quarter of an hour
+segments = [[3520, 3555], [7010, 7040]]
+multipliers_per_band = false
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+points = 1
+
+[[multipliers]]
+count = "call"

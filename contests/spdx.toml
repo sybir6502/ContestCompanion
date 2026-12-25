@@ -1,0 +1,25 @@
+# Rules of 2026, checked 2026-12-25, from the Polish side.
+name = "SP DX"
+cabrillo = "SPDXC" # contestcalendar.com has SPDX: to be checked
+multipliers_per_band = true
+
+[[exchange]]
+when = { own_country = true }
+receive = "nothing"
+
+[[exchange]]
+receive = "serial"
+
+[[points]]
+when = { own_country = true }
+points = 0
+
+[[points]]
+when = { continent = ["EU"] }
+points = 1
+
+[[points]]
+points = 3
+
+[[multipliers]]
+count = "dxcc country"

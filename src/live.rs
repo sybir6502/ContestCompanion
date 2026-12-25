@@ -123,7 +123,7 @@ impl<'a> Session<'a> {
     pub fn new(su: &'a Setup, path: PathBuf, exchange: Option<String>, wpm: f64) -> Result<Session<'a>> {
         let me = su.cty.lookup(&su.mycall).with_context(|| format!("{}: country unknown", su.mycall))?.clone();
         // What we send: a number, our zone, or what the operator says.
-        let exchange = exchange.map(|x| x.to_uppercase()).or_else(|| su.contest.guess(&su.mycall, &me));
+        let exchange = exchange.map(|x| x.to_uppercase()).or_else(|| su.contest.guess(&me, &su.mycall, &me));
         if exchange.is_none() && !su.contest.numbers(&me) {
             bail!("say what we send after the report: --exchange (province, power, DOK)");
         }
@@ -186,7 +186,7 @@ impl<'a> Session<'a> {
         let field = self.field()?;
         let exch = match self.copy.expects(&c.call, now) {
             Some(x) => Some(x.trim_start_matches('~').to_string()),
-            None => self.su.contest.guess(&c.call, self.cty().lookup(&c.call)?),
+            None => self.su.contest.guess(&self.log.me, &c.call, self.cty().lookup(&c.call)?),
         };
         let snr_db = self.station(now).map_or(25.0, |s| s.snr_db);
         Some(Partner { me: self.su.mycall.clone(), call: c.call.clone(), freq_hz: c.freq_hz, snr_db, exch, my_exch: self.exchange.clone().unwrap_or_else(|| format!("{:0>3}", self.my_exchange())), field })
@@ -300,7 +300,7 @@ impl<'a> Session<'a> {
             return;
         };
         let p = self.cty().lookup(&s.call);
-        let zones = p.map(|p| self.su.contest.allowed(self.cty(), &s.call, p)).unwrap_or_default();
+        let zones = p.map(|p| self.su.contest.allowed(&self.log.me, self.cty(), &s.call, p)).unwrap_or_default();
         let mut qso = Qso::new(&self.su.mycall, &s.call, &self.my_exchange(), field, self.copy.exchange(&s.call)).allow(zones);
         if field == Field::Serial {
             qso = qso.numbers(self.copy.forecast(&s.call, now), error_rate(s.snr_db));
@@ -485,12 +485,12 @@ impl<'a> Session<'a> {
 pub fn log_path(contest: Contest, practice: bool, now: f64) -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("HOME").context("no HOME: say --log")?).join(".local/share/contest-companion");
     std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
-    let name = format!("{contest:?}").to_lowercase();
+    let name = contest.id();
     if practice {
         // A new one every time, never the log of a real contest.
         return Ok(dir.join(format!("practice-{name}-{now:.0}.jsonl")));
     }
-    Ok(recent(&dir, &name).unwrap_or_else(|| dir.join(format!("{name}-{}.jsonl", log::utc(now).0))))
+    Ok(recent(&dir, name).unwrap_or_else(|| dir.join(format!("{name}-{}.jsonl", log::utc(now).0))))
 }
 
 fn recent(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -756,7 +756,7 @@ mod tests {
     }
 
     fn setup() -> Setup {
-        Setup { contest: Contest::Ttc, cty: Cty::parse(SAMPLE), mycall: "SQ5TK".into(), goal_points: 100.0, goal_mults: 30.0, every: 1.0 }
+        Setup { contest: Contest::built_in("ttc"), cty: Cty::parse(SAMPLE), me: Cty::parse(SAMPLE).lookup("SQ5TK").unwrap().clone(), mycall: "SQ5TK".into(), goal_points: 100.0, goal_mults: 30.0, every: 1.0 }
     }
 
     fn with(name: &str, f: impl FnOnce(&mut Air)) {

@@ -1,0 +1,26 @@
+# Rules 2.0, checked 2026-12-25. From outside W/VE: only W/VE stations count.
+name = "ARRL International DX CW"
+cabrillo = "ARRL-DX-CW"
+multipliers_per_band = true
+
+[[exchange]]
+when = { country = ["K", "VE"] }
+receive = "state"
+
+[[points]]
+when = { country = ["K", "VE"] }
+points = 3
+
+[[points]]
+points = 0
+
+[[multipliers]]
+count = "exchange"
+
+[lists]
+state = [
+    "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "IA", "ID", "IL", "IN", "KS", "KY",
+    "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NH", "NJ", "NM", "NV",
+    "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VA", "VT", "WA", "WI", "WV",
+    "WY", "AB", "BC", "LB", "MB", "NB", "NF", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT",
+]

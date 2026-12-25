@@ -11,6 +11,8 @@ pub struct Setup {
     pub contest: rules::Contest,
     pub cty: cty::Cty,
     pub mycall: String,
+    /// Where we are.
+    pub me: crate::cty::Place,
     /// Expected result of the whole contest.
     pub goal_points: f64,
     pub goal_mults: f64,
@@ -62,7 +64,7 @@ impl Dry {
         self.freq_hz = c.station.freq_hz;
         if self.random() < c.chance {
             self.busy_until = t + rank::T_TUNE + rank::T_QSO;
-            let rcvd = c.station.exch.clone().or_else(|| self.log.contest.guess(&c.station.call, cty.lookup(&c.station.call)?)).unwrap_or_default();
+            let rcvd = c.station.exch.clone().or_else(|| self.log.contest.guess(&self.log.me, &c.station.call, cty.lookup(&c.station.call)?)).unwrap_or_default();
             self.log.add(cty, log::Qso { t, freq_hz: c.station.freq_hz, call: c.station.call, sent: String::new(), rcvd });
         } else {
             self.busy_until = t + rank::T_TUNE + rank::T_FAIL;
@@ -110,7 +112,7 @@ pub fn report(events: impl Iterator<Item = Result<Event>>, su: &Setup, readings:
         }
         if readings {
             for r in &got {
-                let g = su.cty.lookup(&r.call).and_then(|p| su.contest.guess(&r.call, p));
+                let g = su.cty.lookup(&r.call).and_then(|p| su.contest.guess(&su.me, &r.call, p));
                 let mark = if g.is_some_and(|g| g != r.exch) { "  <-- table differs" } else { "" };
                 writeln!(out, "{} {:9.2} {} {:<10} {} {:.2} {} {:.0} dB{mark}", log::utc_hms(r.t), r.freq_hz / 1e3, if r.runner { "run" } else { "ans" }, r.call, r.exch, r.conf, r.raw, r.snr_db)?;
             }
@@ -151,7 +153,7 @@ pub fn report(events: impl Iterator<Item = Result<Event>>, su: &Setup, readings:
     writeln!(out, "Running stations: {}, exchange known before calling: {with}", seen.len())?;
     for (call, f) in &seen {
         let r: Vec<&str> = copy.readings.get(call).into_iter().flatten().map(|r| r.exch.as_str()).collect();
-        let g = su.cty.lookup(call).and_then(|p| su.contest.guess(call, p));
+        let g = su.cty.lookup(call).and_then(|p| su.contest.guess(&su.me, call, p));
         writeln!(out, "  {call:<10} {:8.2}  table {:<3} read {:<4} {}", f / 1e3, g.as_deref().unwrap_or("-"), copy.exchange(call).as_deref().unwrap_or("?"), r.join(" "))?;
     }
     for d in dry.chunks(RUNS as usize) {
@@ -194,7 +196,7 @@ pub fn table(list: &[rank::Choice], copy: &copy::Copy, now: f64, out: &mut dyn W
 /// countries have several zones, so the table is no judge of them.
 fn agreement(copy: &copy::Copy, su: &Setup, out: &mut dyn Write) -> Result<()> {
     const SEVERAL_ZONES: &[&str] = &["UA", "UA9", "UN", "K", "VE", "BY", "VK", "PY", "LU", "JA", "SM", "LA", "OH"];
-    let table = |call: &str| su.cty.lookup(call).filter(|p| !SEVERAL_ZONES.contains(&p.entity.as_str())).and_then(|p| su.contest.guess(call, p));
+    let table = |call: &str| su.cty.lookup(call).filter(|p| !SEVERAL_ZONES.contains(&p.entity.as_str())).and_then(|p| su.contest.guess(&su.me, call, p));
     for (who, runner) in [("running", true), ("answering", false)] {
         write!(out, "Readings, {who}, confidence at least")?;
         for min in [0.0, 0.5, 0.8, 0.9, 0.95, 0.99] {

@@ -297,15 +297,15 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 let Some(f) = su.contest.field(me, p) else { continue };
                 let x = match f {
                     Field::Serial => String::new(), // below
-                    Field::County | Field::State | Field::Dok => r.pick(f.examples()).to_string(),
-                    _ => su.contest.guess(c, p).unwrap_or_default(),
+                    Field::Code(_) | Field::Dok => r.pick(&f.examples()).to_string(),
+                    _ => su.contest.guess(me, c, p).unwrap_or_default(),
                 };
                 if c != mycall {
                     break (c, f, x);
                 }
             };
             let pad = |x: &str, serial: bool| if serial { format!("{x:0>3}") } else { x.to_string() };
-            let my_exch = if su.contest.numbers(me) { (1 + k % 150).to_string() } else { su.contest.guess(&su.mycall, me).unwrap_or("15".into()) };
+            let my_exch = if su.contest.numbers(me) { (1 + k % 150).to_string() } else { su.contest.guess(me, &su.mycall, me).unwrap_or("15".into()) };
             // Others that call: some of them share a part of our call.
             let mut others: Vec<&str> = (0..6).map(|_| r.pick(&scp)).collect();
             let start = r.below(scp.len());
@@ -341,7 +341,7 @@ pub fn drill(su: &Setup, contacts: u32, any_call: bool, plain: bool, show: usize
                 overheard = !heard.is_empty();
             }
             let mut s = Station { me: mycall, call, exch: pad(&exch, field.is_serial()), my_exch: pad(&my_exch, su.contest.numbers(me)), rival: None, others: &others, has_us: false, serial: field == Field::Serial };
-            let zones = su.cty.lookup(call).map(|p| su.contest.allowed(&su.cty, call, p)).unwrap_or_default();
+            let zones = su.cty.lookup(call).map(|p| su.contest.allowed(me, &su.cty, call, p)).unwrap_or_default();
             let mut q = Qso::new(mycall, call, &my_exch, field, known).allow(zones);
             if field == Field::Serial && !plain {
                 q = q.numbers(forecast, ear.digit);
