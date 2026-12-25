@@ -95,6 +95,42 @@ python3 tools/join_words.py 0:n0.jsonl 893:n893.jsonl ... > calosc2.jsonl
 contest-companion simulate calosc2.jsonl --rbn rbn40.txt --contest ninea --mycall SQ5TK --goal-points 300 --goal-mults 45 --runs 40 --log
 ```
 
+## Odpowiedzi w łączności (`qso.rs`, `drill`)
+
+`qso.rs` mówi po każdym nadaniu stacji, co wysłać (znak, raport, znak z raportem,
+sam numer, prośba o numer, nic) i czy to pewne. Niepewne to tylko podpowiedź dla
+operatora. Nic nie nadaje i nie jest jeszcze podłączone do `live`.
+
+* `SQ5?`, `TK?`, `TK`, `5TK`, `?`, `AGN`: znak. Jedna litera: tylko podpowiedź.
+* `NR?`, `AGN`, `?`, `28?`, `27?` po naszym raporcie: numer. `CL?`, `SQ5T?`: znak.
+* Inny znak z raportem: cisza. `QSOB4`: koniec. Znak do nas podobny, który jest
+  w MASTER.SCP: tylko podpowiedź.
+* Po wysłaniu czegokolwiek trzeba wywołać `sent()`, także gdy wysłał operator.
+
+`drill` to wymyślona stacja, która odpowiada, dopytuje i się myli. Częstość zdarzeń
+jest **założona**, wzory pytań wzięte z nagrania 9A DX. Przekłamania dekodera
+zmierzone na nagraniu: cały znak odczytany w 84% (ponad 25 dB), 66% (12–25 dB), 26%.
+20 000 łączności na wiersz, 9A DX, znak SQ5TK:
+
+| odbiór | dobrze i pewnie | źle i pewnie | dobra / zła podpowiedź | dobrze w logu* |
+|---|---|---|---|---|
+| idealny | 99,3% | 0,0% | 0,7 / 0,0% | 100% |
+| mocna stacja | 95,1% | 0,4% | 2,8 / 1,7% | 99% |
+| średnia | 88,7% | 1,1% | 6,0 / 4,2% | 99% |
+| słaba | 66,4% | 3,7% | 16,6 / 13,4% | 91% |
+
+\* bez `QSOB4`. Podpowiedzi są brane tak, jak są; operator często poprawi.
+Dla losowych znaków (`--any-call`) i CQ WW prawie to samo.
+
+* **Numery kolejne (TTC) są słabym punktem:** zły numer w logu 7% (mocne), 14%
+  (średnie), 27% (słabe). Strefę można sprawdzić z krajem, numeru nie ma z czym.
+* **Prawdziwe odpowiedzi z nagrania** (`tools/answers.py`, `drill --replay`, 506):
+  raport lub prośba o numer: pewnie 36%, jako podpowiedź 56%; cisza lub samo
+  wołanie 8%, w większości stacja naprawdę odpowiadała komuś innemu. Tyle podpowiedzi
+  jest głównie stąd, że przy wycinaniu nie wiadomo, czyj był znak: wołającego
+  czy powtórzony przez stację. To zatem dolna granica.
+* Symulator nie mierzy czasu reakcji.
+
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 `cale64.cs16` to całe nagranie zawężone do 64 kHz, `calosc2.jsonl` słowa z niego,
 `w*.jsonl` słowa sprzed poprawki, `rbn40.txt`).
@@ -105,15 +141,9 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
    zna tam stacji.
 2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach): sprawdzian odczytu
    numerów kolejnych; wzorcem są jawne logi ze spcwc.pl.
-3. **Przewidywanie numerów** z podsłuchanych wcześniej (046, więc zaraz 047+).
-4. **Symulator łączności** (dalej bez nadawania):
-   * `AGN`, `?`, `NR?`, `CL?`, `QRL?`, `QSO B4`;
-   * fragment znaku, także bez `?`: `SQ5?`, `TK?`, `TK`. Dwa znaki i więcej:
-     odpowiedź pełnym znakiem, jeśli przed chwilą wołaliśmy. Jeden znak: tylko
-     podpowiedź. Fragment z jedną pomyloną literą: odpowiedź od trzech znaków;
-   * dwie stacje z `TK` w znaku wołające naraz;
-   * prowadzący podaje inny pełny znak: milczeć.
-   Domyślnie program przygotowuje odpowiedź, a wysyła ją operator klawiszem.
+3. **Pewność numerów kolejnych:** przewidywać z podsłuchanych (046, więc zaraz
+   047+), a gdy numer nie pasuje albo dekoder jest niepewny, prosić o powtórkę.
+4. **Podłączyć `qso.rs` do `live`:** podpowiedź na ekranie, operator wysyła klawiszem.
 5. **Opóźnienie:** odpowiedź trzeba nadać w ok. 1 s, słowa przychodzą po 1,5 s.
 6. Wpisywanie łączności i zapis logu (Cabrillo jest, nazwa zawodów 9A
    w nagłówku niesprawdzona; ADIF brak).

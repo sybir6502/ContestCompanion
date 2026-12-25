@@ -31,6 +31,13 @@ pub fn scp_known(call: &str) -> Option<bool> {
     Some(scp.contains(base))
 }
 
+/// All calls of the database, in order.
+pub fn scp_all() -> Vec<&'static str> {
+    let mut v: Vec<&str> = SCP.get().into_iter().flatten().map(|c| c.as_ref()).collect();
+    v.sort_unstable();
+    v
+}
+
 fn call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {

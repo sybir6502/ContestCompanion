@@ -4,8 +4,10 @@
 mod calls;
 mod copy;
 mod cty;
+mod drill;
 mod feed;
 mod log;
+mod qso;
 mod rank;
 mod report;
 mod rules;
@@ -47,6 +49,23 @@ enum Cmd {
     },
     /// Take part in a recorded contest: whom would each way of choosing have worked
     Simulate(SimArgs),
+    /// Contacts with a made-up station that asks back: does the program answer it right
+    Drill {
+        /// Contacts per quality of reception
+        #[arg(long, default_value_t = 20000)]
+        contacts: u32,
+        /// Use random calls from the database instead of ours
+        #[arg(long)]
+        any_call: bool,
+        /// Try real answers of stations from this file ("MYCALL HISCALL words..." per line)
+        #[arg(long, value_name = "PATH")]
+        replay: Option<PathBuf>,
+        /// Show this many of the wrong answers
+        #[arg(long, default_value_t = 0)]
+        show: usize,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Args)]
@@ -172,6 +191,8 @@ fn main() -> Result<()> {
             report::report(feed::file(&file)?, &common.setup()?, readings, hours, &mut out)?;
             Ok(out.flush()?)
         }
+        Cmd::Drill { replay: Some(f), show, common, .. } => drill::replay(&common.setup()?, &f, show, &mut std::io::stdout().lock()),
+        Cmd::Drill { contacts, any_call, show, common, .. } => drill::drill(&common.setup()?, contacts, any_call, show, &mut std::io::stdout().lock()),
         Cmd::Simulate(a) => {
             let p = sim::Plan { tries: a.tries, pause: a.pause, quiet: a.quiet, wait: a.wait, runs: a.runs, log: a.log, stations: a.stations };
             sim::simulate(feed::file(&a.file)?, &a.rbn, &a.common.setup()?, &p, &mut std::io::stdout().lock())
