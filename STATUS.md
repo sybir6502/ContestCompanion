@@ -222,8 +222,14 @@ obsługi; oficjalnej instrukcji CAT nie udało się pobrać.
   częstotliwość się zgadza (`--rig-offset`); (2) `--transmit` z wyłączonym BK-IN, sam odsłuch:
   tekst, `}` na końcu, odpowiedź na `KM5;`, tempo, Esc; (3) najmniejsza moc i sztuczne
   obciążenie; (4) SWR anteny na każdym paśmie, dopiero potem antena.
-* **Później:** SWR z radia (`RM6`; skala nieznana, zmierzyć), informacja „nadaję” dla
-  skimmera, nadawanie przez HL2.
+* Skimmer (`cat.rs`) czytał już z prawdziwego FTX-1 `FA` i `MD0`, więc te odczyty są pewne.
+  Zapis i pamięć CW nie.
+* **HL2** (`--rig HOST:PORT`, port `--tx-port` skimmera): te same klawisze, kluczuje skimmer,
+  odsłuch robi program (500 Hz). Sprawdzone ze sztucznym HL2. Zabezpieczenia i kolejność
+  prób: `STATUS.md` skimmera, „Nadawanie przez HL2”. Nic nie nadajemy, dopóki nie
+  sprawdzimy razem toru antenowego.
+* **Później:** SWR z FTX-1 (`RM6`; skala nieznana, zmierzyć), informacja „nadaję” dla
+  skimmera.
 
 ## Zawody (`contests/*.toml`, `rules.rs`)
 

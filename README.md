@@ -2,8 +2,8 @@
 
 Listens to a CW contest through a skimmer and tells the operator whom to call
 next. The operator decides and starts every contact. It can tune a Yaesu FTX-1 and have
-it send, one key press at a time ([below](#with-a-radio-yaesu-ftx-1)). It is also a contest simulator: practise on a recording of a real band
-([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
+it send, one key press at a time ([below](#with-a-radio-yaesu-ftx-1)), or the Hermes Lite 2 of the skimmer. It is also a
+contest simulator: practise on a recording of a real band ([below](#contest-simulator-practise-on-a-recorded-band)). Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
 Contests it knows, as seen from Europe:
 
@@ -138,6 +138,21 @@ It refuses to send outside the bands of the contest, on the beacon frequencies, 
 is not in CW, has been turned away from the station or sends with its other receiver, and
 when memory 5 does not hold what is to be sent. A transmission that goes on 4 s longer than
 it should is stopped.
+
+### With the Hermes Lite 2 the skimmer receives with
+
+**Not tried on the air yet.** The skimmer has to run with `--tx-port` (see its README), and
+that port is given as `--rig`:
+
+```sh
+contest-companion live --contest ttc --mycall SP5XYZ --rig 127.0.0.1:7375 --transmit
+```
+
+The keys are the same as above. There is nothing to tune: it sends on the frequency the station was
+heard on. Your keying is heard in the loudspeaker, and after each
+transmission the bottom line shows power and SWR. As long as the skimmer runs without
+`--tx-drive`, it is a rehearsal and nothing is transmitted. The skimmer opens the port to
+its own computer only; from another one use `ssh -L 7375:127.0.0.1:7375 user@computer`.
 
 ## Contest simulator: practise on a recorded band
 

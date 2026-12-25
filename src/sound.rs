@@ -29,6 +29,8 @@ pub enum Cmd {
     MadeUp(f32),
     /// Somebody sends this, so many seconds from now.
     Send { text: String, wpm: f64, ours: bool, after: f64 },
+    /// What was being sent has been stopped.
+    Hush,
 }
 
 /// Where the band comes from.
@@ -174,6 +176,10 @@ impl Mixer {
                     n.tune(to.map(|t| (t.2, t.0)));
                     self.fresh.1 = 80;
                 }
+            }
+            Cmd::Hush => {
+                self.sending.clear();
+                self.quiet = 0;
             }
             Cmd::Quiet(s) => self.quiet = self.n + (s * RATE) as u64,
             Cmd::MadeUp(snr) => self.made_up = Some(snr),
@@ -371,6 +377,10 @@ mod tests {
         let v: Vec<f64> = (0..16_000).map(|_| m.sample()).collect();
         assert!(power(&v[400..4400], 500.0) > 0.2 && power(&v[400..4400], 600.0) < 0.01);
         assert!(power(&v[8400..12_400], 600.0) > 0.25);
+        m.take(Cmd::Send { text: "T".into(), wpm: 6.0, ours: true, after: 0.0 });
+        m.take(Cmd::Hush);
+        let hushed: Vec<f64> = (0..2000).map(|_| m.sample()).collect();
+        assert!(power(&hushed, 500.0) < 0.05);
         let quiet = power(&v[14_000..16_000], 600.0);
         assert!(quiet > 0.0 && quiet < 0.05, "{quiet}");
     }

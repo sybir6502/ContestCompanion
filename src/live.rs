@@ -106,6 +106,8 @@ pub struct Session<'a> {
 
 struct Linked {
     transmit: bool,
+    /// It has no sidetone: we make one.
+    mute: bool,
     up: bool,
 }
 
@@ -750,9 +752,9 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
     // It has to end before the screen does, with what it sends.
     let rig = match rig {
         Some((path, baud, plan)) if full => {
-            s.rig = Some(Linked { transmit: plan.transmit, up: false });
+            s.rig = Some(Linked { transmit: plan.transmit, mute: rig::is_skimmer(&path), up: false });
             let say = tx.clone();
-            Some(Rig::new(move || rig::open(&path, baud), plan, move |x| drop(say.send(In::Rig(x)))))
+            Some(Rig::new(move || rig::connect(&path, baud), plan, move |x| drop(say.send(In::Rig(x)))))
         }
         Some(_) => bail!("--rig needs a terminal: every transmission is a key press"),
         None => None,
@@ -794,6 +796,9 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
             Ok(In::Note(n)) => eprintln!("{n}"),
             Ok(In::Rig(x)) => {
                 touched = true;
+                if let (Said::Failed(_), Some(r)) = (&x, &radio) {
+                    r.send(Cmd::Hush);
+                }
                 s.rig_said(x, now);
             }
             Ok(In::Key(k)) => {
@@ -802,6 +807,9 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
                     return Ok(());
                 }
                 for d in s.orders.drain(..) {
+                    if let (Do::Stop, Some(r)) = (&d, &radio) {
+                        r.send(Cmd::Hush);
+                    }
                     if let Some(r) = &rig {
                         r.send(d);
                     }
@@ -810,10 +818,13 @@ pub fn run(from: Source, mut s: Session, mut practice: Option<Practice>, mut rad
                     if let Some((say, until)) = s.out.take() {
                         p.sent(say, &s.text(say), s.wpm, now, until, || s.partner(now));
                     }
-                } else if let Some((_, until)) = s.out.take()
+                } else if let Some((say, until)) = s.out.take()
                     && let Some(r) = &radio
                 {
                     r.send(Cmd::Quiet(until - now));
+                    if s.rig.as_ref().is_some_and(|r| r.mute && r.transmit) {
+                        r.send(Cmd::Send { text: s.text(say), wpm: s.wpm, ours: true, after: RADIO_STARTS });
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -914,7 +925,7 @@ mod tests {
                     Do::Stop => "stop".into(),
                 }).collect()
             };
-            a.s.rig = Some(Linked { transmit: true, up: true });
+            a.s.rig = Some(Linked { transmit: true, mute: false, up: true });
             a.key(b'1');
             assert_eq!(orders(a), ["tune 7020000"]);
             // Held down: once, also after the end of the transmission.
@@ -952,7 +963,7 @@ mod tests {
     #[test]
     fn enter_held_down_does_not_call() {
         with("held", |a| {
-            a.s.rig = Some(Linked { transmit: true, up: true });
+            a.s.rig = Some(Linked { transmit: true, mute: false, up: true });
             a.key(b'\r');
             a.t += 0.5;
             for _ in 0..50 {
@@ -969,7 +980,7 @@ mod tests {
     #[test]
     fn without_transmit_the_radio_is_only_tuned() {
         with("tuned", |a| {
-            a.s.rig = Some(Linked { transmit: false, up: true });
+            a.s.rig = Some(Linked { transmit: false, mute: false, up: true });
             for k in [b'1', b'c', b'r', 27, 27] {
                 a.key(k);
             }

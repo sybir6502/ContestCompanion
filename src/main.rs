@@ -62,7 +62,7 @@ enum Cmd {
         /// Our speed: how long the program takes what it hears for our own signal
         #[arg(long, default_value_t = 28.0)]
         wpm: f64,
-        /// Serial port of a Yaesu FTX-1 (its CAT-1): picking a station tunes the radio
+        /// Serial port of a Yaesu FTX-1 (its CAT-1): picking a station tunes the radio. Or HOST:PORT of a skimmer's --tx-port: its Hermes Lite 2 sends
         #[arg(long, value_name = "PORT", conflicts_with = "replay")]
         rig: Option<String>,
         /// CAT-1 RATE as set in the radio
@@ -71,7 +71,7 @@ enum Cmd {
         /// Added to the skimmer's frequencies when tuning [Hz]
         #[arg(long, default_value_t = 0.0, requires = "rig", allow_hyphen_values = true)]
         rig_offset: f64,
-        /// Let the radio send what a key press stands for. It overwrites CW memory 5. Without BK-IN on the radio only its sidetone is heard
+        /// Let the radio send what a key press stands for. On the FTX-1 it overwrites CW memory 5, and with BK-IN off only the sidetone is heard
         #[arg(long, requires = "rig")]
         transmit: bool,
         #[command(flatten)]

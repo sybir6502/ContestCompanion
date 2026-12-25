@@ -9,9 +9,13 @@
 //!
 //! The commands are those of Hamlib's driver and have not been tried on a
 //! radio yet; what is written is read back before anything is sent.
+//!
+//! Or the Hermes Lite 2 that the skimmer receives with: the skimmer keys it
+//! (its --tx-port). Not tried on the air either.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -28,6 +32,8 @@ const NEAR: f64 = 500.0;
 /// Beacons of the NCDXF, and how far to stay away [Hz].
 const BEACONS: [f64; 5] = [14_100e3, 18_110e3, 21_150e3, 24_930e3, 28_200e3];
 const BEACON_ROOM: f64 = 500.0;
+/// How often to see whether the radio is still there.
+const LOOK: Duration = Duration::from_secs(5);
 
 pub enum Do {
     /// To this frequency, in CW.
@@ -68,6 +74,137 @@ pub fn open(path: &str, baud: u32) -> Result<Box<dyn Port>> {
     let _ = p.write_request_to_send(false);
     let _ = p.write_data_terminal_ready(false);
     Ok(Box::new(p))
+}
+
+/// A radio, connected.
+pub trait Radio: Send {
+    /// Get to know it.
+    fn begin(&mut self, plan: &Plan) -> Result<String>;
+    fn tune(&mut self, hz: f64) -> Result<()>;
+    /// Whether it goes out, or is only heard here.
+    fn send(&mut self, plan: &Plan, text: &str, hz: f64) -> Result<bool>;
+    fn stop(&mut self) -> Result<()>;
+    fn transmitting(&mut self) -> Result<bool>;
+    /// Now and then: an error means that the connection is lost.
+    fn alive(&mut self) -> Result<()>;
+    /// What it says by itself.
+    fn news(&mut self) -> Result<Option<Said>> {
+        Ok(None)
+    }
+    /// What is heard when nothing goes out.
+    fn silent(&self) -> &'static str;
+}
+
+/// What holds for every radio.
+fn check(plan: &Plan, text: &str, f: f64) -> Result<()> {
+    ensure!(plan.transmit, "transmitting is not switched on (--transmit)");
+    ensure!(!text.is_empty() && text.len() <= 49 && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " /?".contains(c)), "{text:?} cannot be sent");
+    ensure!((plan.allows)(f), "{:.2} kHz is outside the contest", f / 1e3);
+    ensure!(BEACONS.iter().all(|b| (b - f).abs() > BEACON_ROOM), "{:.2} kHz belongs to the beacons", f / 1e3);
+    Ok(())
+}
+
+/// The radio at `at`: a serial port, or HOST:PORT of a skimmer.
+pub fn connect(at: &str, baud: u32) -> Result<Box<dyn Radio>> {
+    if is_skimmer(at) { Ok(Box::new(Hl2::connect(at)?)) } else { Ok(Box::new(Cat { port: open(at, baud)? })) }
+}
+
+pub fn is_skimmer(at: &str) -> bool {
+    !at.contains('/') && at.rsplit_once(':').is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+}
+
+/// The Hermes Lite 2, through the skimmer.
+struct Hl2 {
+    s: TcpStream,
+    line: Vec<u8>,
+    drive: u32,
+    on: bool,
+}
+
+impl Hl2 {
+    fn connect(at: &str) -> Result<Hl2> {
+        let a = at.to_socket_addrs().with_context(|| at.to_string())?.next().with_context(|| at.to_string())?;
+        let s = TcpStream::connect_timeout(&a, Duration::from_secs(2)).with_context(|| at.to_string())?;
+        s.set_nodelay(true)?;
+        s.set_read_timeout(Some(Duration::from_millis(20)))?;
+        s.set_write_timeout(Some(Duration::from_secs(1)))?;
+        Ok(Hl2 { s, line: Vec::new(), drive: 0, on: false })
+    }
+
+    /// A line, if there is one within `wait`.
+    fn hear(&mut self, wait: Duration) -> Result<Option<String>> {
+        let end = Instant::now() + wait;
+        loop {
+            let mut b = [0u8; 1];
+            match self.s.read(&mut b) {
+                Ok(0) => bail!("the skimmer has closed the connection"),
+                Ok(_) if b[0] == b'\n' => return Ok(Some(String::from_utf8_lossy(&std::mem::take(&mut self.line)).trim().to_string())),
+                Ok(_) => self.line.push(b[0]),
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    if Instant::now() >= end {
+                        return Ok(None);
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Radio for Hl2 {
+    fn begin(&mut self, plan: &Plan) -> Result<String> {
+        ensure!(plan.transmit, "the skimmer's receiver needs no tuning: --rig with it is of use with --transmit only");
+        let hello = self.hear(Duration::from_secs(2))?.context("no answer, is that the skimmer's --tx-port?")?;
+        self.drive = hello.strip_prefix("ready ").and_then(|d| d.parse().ok()).with_context(|| format!("{hello:?}: not the skimmer's --tx-port"))?;
+        Ok(if self.drive == 0 { "HL2 connected, rehearsal only: nothing is transmitted".into() } else { format!("HL2 connected, drive {}: Enter TRANSMITS", self.drive) })
+    }
+
+    /// It is on every frequency it receives.
+    fn tune(&mut self, _: f64) -> Result<()> {
+        Ok(())
+    }
+
+    fn send(&mut self, plan: &Plan, text: &str, hz: f64) -> Result<bool> {
+        check(plan, text, hz)?;
+        // How the one before ended is no answer to this.
+        while self.hear(Duration::ZERO)?.is_some() {}
+        self.s.write_all(format!("send {hz:.0} {} {text}\n", plan.wpm).as_bytes())?;
+        let a = self.hear(Duration::from_millis(500))?;
+        let Some(a) = a else {
+            // It may have begun all the same.
+            self.stop()?;
+            bail!("the skimmer does not answer");
+        };
+        ensure!(a.starts_with("sending"), "{}", a.trim_start_matches("error "));
+        self.on = true;
+        Ok(self.drive > 0)
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        Ok(self.s.write_all(b"stop\n")?)
+    }
+
+    fn transmitting(&mut self) -> Result<bool> {
+        Ok(self.on)
+    }
+
+    fn alive(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn news(&mut self) -> Result<Option<Said>> {
+        let Some(l) = self.hear(Duration::ZERO)? else { return Ok(None) };
+        self.on = false;
+        Ok(match l.strip_prefix("error ") {
+            Some(e) => Some(Said::Failed(format!("HL2: {e}"))),
+            None if l == "stopped" => None,
+            None => Some(Said::Note(format!("HL2: {l}"))),
+        })
+    }
+
+    fn silent(&self) -> &'static str {
+        "Rehearsal, nothing is transmitted"
+    }
 }
 
 struct Cat {
@@ -119,6 +256,19 @@ impl Cat {
         Ok(self.ask("BI;", "BI")? != "BI0")
     }
 
+    /// Text memory 5, and what is in it now.
+    fn memory(&mut self, text: &str) -> Result<()> {
+        // The radio's own mark for the end of the text.
+        self.put(&format!("KM5{text}}};"))?;
+        let s = self.ask("KM5;", "KM")?;
+        let is = s[2..].trim().trim_end_matches('}').trim_end();
+        // With or without the number of the memory in front.
+        ensure!(is == text || is.strip_prefix('5') == Some(text), "CW memory 5 has {is:?} instead of {text:?}");
+        Ok(())
+    }
+}
+
+impl Radio for Cat {
     fn tune(&mut self, hz: f64) -> Result<()> {
         let set = format!("FA{:09.0};", hz);
         self.put(&set)?;
@@ -135,17 +285,6 @@ impl Cat {
         }
         // Transmit where we listen, not on the other receiver.
         self.put("FT0;")
-    }
-
-    /// Text memory 5, and what is in it now.
-    fn memory(&mut self, text: &str) -> Result<()> {
-        // The radio's own mark for the end of the text.
-        self.put(&format!("KM5{text}}};"))?;
-        let s = self.ask("KM5;", "KM")?;
-        let is = s[2..].trim().trim_end_matches('}').trim_end();
-        // With or without the number of the memory in front.
-        ensure!(is == text || is.strip_prefix('5') == Some(text), "CW memory 5 has {is:?} instead of {text:?}");
-        Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -168,12 +307,9 @@ impl Cat {
     }
 
     fn send(&mut self, plan: &Plan, text: &str, hz: f64) -> Result<bool> {
-        ensure!(plan.transmit, "transmitting is not switched on (--transmit)");
-        ensure!(!text.is_empty() && text.len() <= 49 && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " /?".contains(c)), "{text:?} cannot be sent");
         let f = self.freq()?;
         ensure!((f - hz).abs() <= NEAR, "the radio is on {:.2} kHz, not with the station: t tunes it", f / 1e3);
-        ensure!((plan.allows)(f), "{:.2} kHz is outside the contest", f / 1e3);
-        ensure!(BEACONS.iter().all(|b| (b - f).abs() > BEACON_ROOM), "{:.2} kHz belongs to the beacons", f / 1e3);
+        check(plan, text, f)?;
         ensure!(self.cw()?, "the radio is not in CW: t sets it");
         ensure!(self.ask("FT;", "FT")? == "FT0", "the radio transmits on its other receiver: t sets it");
         // Its speed is what the length of the transmission is counted from.
@@ -184,6 +320,18 @@ impl Cat {
         self.put("KY05;")?;
         Ok(on)
     }
+
+    fn transmitting(&mut self) -> Result<bool> {
+        Ok(self.ask("TX;", "TX")? != "TX0")
+    }
+
+    fn alive(&mut self) -> Result<()> {
+        self.ask("ID;", "ID").map(drop)
+    }
+
+    fn silent(&self) -> &'static str {
+        "Sidetone only, BK-IN is off"
+    }
 }
 
 pub struct Rig {
@@ -192,7 +340,7 @@ pub struct Rig {
 }
 
 impl Rig {
-    pub fn new(open: impl Fn() -> Result<Box<dyn Port>> + Send + 'static, plan: Plan, say: impl Fn(Said) + Send + 'static) -> Rig {
+    pub fn new(open: impl Fn() -> Result<Box<dyn Radio>> + Send + 'static, plan: Plan, say: impl Fn(Said) + Send + 'static) -> Rig {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || work(open, plan, say, rx));
         Rig { tx: Some(tx), thread: Some(thread) }
@@ -215,18 +363,17 @@ impl Drop for Rig {
     }
 }
 
-fn work(open: impl Fn() -> Result<Box<dyn Port>>, plan: Plan, say: impl Fn(Said), rx: mpsc::Receiver<Do>) {
+fn work(open: impl Fn() -> Result<Box<dyn Radio>>, plan: Plan, say: impl Fn(Said), rx: mpsc::Receiver<Do>) {
     let mut told = String::new();
     loop {
-        let e = match open().and_then(|port| {
-            let mut c = Cat { port };
+        let e = match open().and_then(|mut c| {
             let hello = c.begin(&plan)?;
             Ok((c, hello))
         }) {
             Ok((mut c, hello)) => {
                 say(Said::Link(true, hello));
                 told.clear();
-                match serve(&mut c, &plan, &say, &rx) {
+                match serve(&mut *c, &plan, &say, &rx) {
                     Ok(()) => return,
                     Err(e) => e,
                 }
@@ -254,13 +401,20 @@ fn work(open: impl Fn() -> Result<Box<dyn Port>>, plan: Plan, say: impl Fn(Said)
 }
 
 /// Until the program ends; an error means that the connection is lost.
-fn serve(c: &mut Cat, plan: &Plan, say: &impl Fn(Said), rx: &mpsc::Receiver<Do>) -> Result<()> {
+fn serve(c: &mut dyn Radio, plan: &Plan, say: &impl Fn(Said), rx: &mpsc::Receiver<Do>) -> Result<()> {
     // When what we send should be over at the latest.
     let mut over: Option<Instant> = None;
+    let mut look = Instant::now() + LOOK;
     loop {
         // Now and then see whether the radio is still there.
-        let wait = over.map_or(Duration::from_secs(5), |t| t.saturating_duration_since(Instant::now()));
-        match rx.recv_timeout(wait) {
+        let due = over.unwrap_or(look);
+        if let Some(n) = c.news()? {
+            if matches!(n, Said::Failed(_)) {
+                over = None;
+            }
+            say(n);
+        }
+        match rx.recv_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100))) {
             Ok(Do::Tune(hz)) => {
                 if over.is_some() {
                     c.stop()?;
@@ -275,7 +429,7 @@ fn serve(c: &mut Cat, plan: &Plan, say: &impl Fn(Said), rx: &mpsc::Receiver<Do>)
             Ok(Do::Send { text, freq_hz, secs }) => match c.send(plan, &text, freq_hz + plan.offset) {
                 Ok(on) => {
                     over = Some(Instant::now() + Duration::from_secs_f64((secs + TOO_LONG).min(LONGEST)));
-                    say(Said::Note(format!("{}: {text}   (Esc stops)", if on { "Sending" } else { "Sidetone only, BK-IN is off" })));
+                    say(Said::Note(format!("{}: {text}   (Esc stops)", if on { "Sending" } else { c.silent() })));
                 }
                 Err(e) => say(Said::Failed(format!("Not sent: {e:#}"))),
             },
@@ -283,15 +437,19 @@ fn serve(c: &mut Cat, plan: &Plan, say: &impl Fn(Said), rx: &mpsc::Receiver<Do>)
                 c.stop()?;
                 over = None;
             }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < due => {}
             Err(mpsc::RecvTimeoutError::Timeout) if over.is_some() => {
                 over = None;
                 // No answer: rather once too often.
-                if c.ask("TX;", "TX").map_or(true, |s| s != "TX0") {
+                if c.transmitting().unwrap_or(true) {
                     c.stop()?;
                     say(Said::Note("The radio was still transmitting: stopped".into()));
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => drop(c.ask("ID;", "ID")?),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                c.alive()?;
+                look = Instant::now() + LOOK;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if over.is_some() {
                     c.stop()?;
@@ -409,7 +567,7 @@ mod tests {
         let f = f.clone();
         let open = move || {
             ensure!(!f.lock().unwrap().gone, "no port");
-            Ok(Box::new(Wire(f.clone())) as Box<dyn Port>)
+            Ok(Box::new(Cat { port: Box::new(Wire(f.clone())) }) as Box<dyn Radio>)
         };
         (Rig::new(open, plan(transmit), move |s| drop(tx.send(s))), rx)
     }
@@ -541,6 +699,49 @@ mod tests {
         }
         drop(r);
         assert_eq!(log(&f), ["AI0"]);
+    }
+
+    #[test]
+    fn the_skimmer_sends() {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap().to_string();
+        let (tx, rx) = mpsc::channel();
+        let r = Rig::new(move || connect(&at, 0), plan(true), move |s| drop(tx.send(s)));
+        let (mut s, _) = l.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+        let mut got = || lines.next().map(|l| l.unwrap());
+        writeln!(s, "ready 6").unwrap();
+        assert_eq!(said(&rx), "+ HL2 connected, drive 6: Enter TRANSMITS");
+        r.send(call(14_025e3));
+        assert_eq!(got().unwrap(), "send 14025020 28 SQ5TK");
+        writeln!(s, "sending 3.1").unwrap();
+        assert_eq!(said(&rx), "N Sending: SQ5TK   (Esc stops)");
+        writeln!(s, "done 4.8 W SWR 1.3").unwrap();
+        assert_eq!(said(&rx), "N HL2: done 4.8 W SWR 1.3");
+        r.send(call(14_025e3));
+        got();
+        writeln!(s, "error still sending").unwrap();
+        assert_eq!(said(&rx), "F Not sent: still sending");
+        // Cut short by the skimmer.
+        r.send(call(14_025e3));
+        got();
+        writeln!(s, "sending 3.1\nerror SWR 9.0, 2.0 W: stopped").unwrap();
+        assert_eq!(said(&rx), "N Sending: SQ5TK   (Esc stops)");
+        assert_eq!(said(&rx), "F HL2: SWR 9.0, 2.0 W: stopped");
+        r.send(call(14_100e3)); // never gets there
+        assert!(said(&rx).contains("beacons"));
+        // The end of the program ends it.
+        r.send(call(14_025e3));
+        assert!(got().unwrap().starts_with("send"));
+        writeln!(s, "sending 3.1").unwrap();
+        said(&rx);
+        drop(r);
+        assert_eq!((got().unwrap().as_str(), got()), ("stop", None));
+        for (at, yes) in [("127.0.0.1:7375", true), ("/dev/ttyUSB0", false), ("COM5", false), ("/dev/serial/by-path/pci-0:1.0", false)] {
+            assert_eq!(is_skimmer(at), yes, "{at}");
+        }
     }
 
     #[test]
