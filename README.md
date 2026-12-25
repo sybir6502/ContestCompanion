@@ -2,8 +2,7 @@
 
 Listens to a CW contest through a skimmer and tells the operator whom to call
 next. The operator decides and starts every contact; the program does not
-transmit. Early work: it ranks stations and reads exchanges, but contacts
-cannot be logged in it yet. Progress and plans (in Polish): `STATUS.md`.
+transmit. Early work, not used in a real contest yet. Progress and plans (in Polish): `STATUS.md`.
 
 It knows CQ WW, ARRL DX (from outside W/VE), SP DX (from Poland), 9A DX and
 Tuesday's Telegraphy Contest (TTC), as seen from Europe.
@@ -45,6 +44,23 @@ on a made-up station, read through a decoder that errs as often as the real one.
 Serial numbers are checked against those the station sent before: after 046 comes
 047 or a little more. A number that is not certain is asked for again. The list of
 stations shows the number to expect as `~47`.
+
+### Working a contest with it
+
+On a terminal `live` shows the stations worth calling. `1` to `9` picks one; then
+the program follows what it answers and shows what to send next. Send it with your
+own key and press Enter as you start: that is how the program knows what has been
+sent. If you send something else, say so with `c` (call), `r` (report), `b` (both),
+`n` (number) or `a` (`NR?`). When the station has confirmed, Enter logs the contact;
+`l` logs it at any time, `e` types the exchange, `x` leaves the station, `u` takes
+back the last log entry. Set `--wpm` to your speed: while you send, what the skimmer
+hears is taken for your own signal.
+
+The log is saved after every contact (`~/.local/share/contest-companion/`, or
+`--log`), with a Cabrillo file next to it. Look through its header before sending it
+in. SP DX needs `--exchange` with your province, ARRL DX with your power.
+
+When the output is not a terminal, `live` only prints the list now and then.
 
 Most contests put anybody who uses a skimmer in the assisted (unlimited)
 category, and CQ WW and 9A DX require that a human starts every change of

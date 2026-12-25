@@ -50,6 +50,7 @@ fn reply(say: Say, sure: bool, why: &'static str) -> Reply {
     Reply { say, sure, why }
 }
 
+#[derive(Clone)]
 pub struct Qso {
     mycall: String,
     hiscall: String,
@@ -67,6 +68,7 @@ pub struct Qso {
     pub got: Option<String>,
     /// The number to log is only the likeliest one.
     pub doubtful: bool,
+    typed: bool,
     pub state: State,
     asked: u32,
 }
@@ -112,7 +114,7 @@ fn like_report(t: &str) -> bool {
 
 impl Qso {
     pub fn new(mycall: &str, hiscall: &str, my_exch: &str, field: Field, known: Option<String>) -> Qso {
-        Qso { mycall: mycall.into(), hiscall: hiscall.into(), my_exch: my_exch.into(), field, allowed: Vec::new(), known, numbers: None, got: None, doubtful: false, state: State::Called, asked: 0 }
+        Qso { mycall: mycall.into(), hiscall: hiscall.into(), my_exch: my_exch.into(), field, allowed: Vec::new(), known, numbers: None, got: None, doubtful: false, typed: false, state: State::Called, asked: 0 }
     }
 
     /// Only these can be its exchange.
@@ -125,6 +127,26 @@ impl Qso {
     pub fn numbers(mut self, f: Forecast, err: f64) -> Qso {
         self.numbers = Some((f, err));
         self
+    }
+
+    /// The number it will send, seen anew: for the next call to it.
+    pub fn renumber(&mut self, f: Forecast) {
+        if let Some(n) = &mut self.numbers {
+            n.0 = f;
+        }
+    }
+
+    /// The operator has heard it: nothing read changes it any more.
+    pub fn type_exchange(&mut self, x: &str) -> bool {
+        let Some(x) = self.field.parse(x) else { return false };
+        (self.known, self.got) = (Some(x.clone()), Some(x));
+        (self.typed, self.doubtful) = (true, false);
+        true
+    }
+
+    /// How certain the number in `got` is.
+    pub fn certainty(&self) -> Option<f64> {
+        self.numbers.as_ref().filter(|_| self.got.is_some() && !self.typed).map(|n| n.0.best().1)
     }
 
     /// What has really been sent, by the program or by the operator.
@@ -334,6 +356,9 @@ impl Qso {
     }
 
     fn take_exchange(&mut self, toks: &[String], for_other: bool) {
+        if self.typed {
+            return;
+        }
         if self.numbers.is_some() {
             return self.take_number(toks, for_other);
         }

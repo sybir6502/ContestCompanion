@@ -479,7 +479,7 @@ mod tests {
         let mut out = Vec::new();
         // "_" is a pause of one word.
         for (i, w) in text.split(' ').enumerate().filter(|w| w.1 != "_") {
-            let w = Word { t: 1000.0 + i as f64 * 0.8, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into() };
+            let w = Word { t: 1000.0 + i as f64 * 0.8, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into(), late: 1.0 };
             out.extend(c.feed(&w));
         }
         out.extend(c.tick(1e9));
@@ -532,7 +532,7 @@ mod tests {
         let start = 86400.0 * 20_000.0 + 19.75 * 3600.0;
         let text = "TEST DL1A DL1A SP4Z 5NN T45 5NN T12 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ JA1A 5NN T46 5NN TT3 TU DL1A TEST _ _ _ _ _ _ _ _ _ _ _ 9A1A 5NN T48 5NN T21 TU DL1A TEST";
         for (i, w) in text.split(' ').enumerate().filter(|w| w.1 != "_") {
-            c.feed(&Word { t: start + i as f64, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into() });
+            c.feed(&Word { t: start + i as f64, channel: 1, freq_hz: 7_020e3, snr_db: 20.0, conf: 1.0, text: w.into(), late: 1.0 });
         }
         assert_eq!(c.expects("SP4Z", start + 60.0), None);
         let e = c.expects("DL1A", start + 60.0).unwrap();

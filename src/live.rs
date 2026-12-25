@@ -1,0 +1,705 @@
+//! Taking part, with a screen and a few keys: the program shows whom to call
+//! and what to answer, the operator sends it with the own key and says so
+//! by a key press. Every call and every log entry is the operator's.
+
+use crate::copy::Copy;
+use crate::cty::Cty;
+use crate::feed::{Event, Word};
+use crate::log::{self, Log};
+use crate::qso::{Qso, Reply, Say, State};
+use crate::rank::{self, Choice, Outlook, Station};
+use crate::report::Setup;
+use crate::rules::{Contest, Field};
+use crate::serial::error_rate;
+use anyhow::{Context, Result, bail};
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// A word this close to the frequency of a station is from there [Hz]. Within a
+/// minute the frequency of a channel moves by up to 70 Hz..
+const SAME_HZ: f64 = 100.0;
+/// After this silence a transmission is taken as over [s].
+const OVER: f64 = 1.0;
+/// Without an answer for this long after our call, call again [s].
+const NO_ANSWER: f64 = 5.0;
+
+/// The contact being made.
+struct Contact {
+    call: String,
+    freq_hz: f64,
+    /// As it was before the words below.
+    qso: Qso,
+    /// Words read since our last transmission.
+    words: Vec<String>,
+    last_word: f64,
+    /// We have called at least once.
+    called: bool,
+    /// Our transmission ends then.
+    until: f64,
+    /// The last transmission and what was before it, for words of the
+    /// station that the decoder hands out after we have started: when we
+    /// started, the contact and the words then, what we sent.
+    before: Option<(f64, Qso, Vec<String>, Say)>,
+}
+
+enum Typing {
+    Exchange(String),
+    Call(String),
+}
+
+pub struct Session<'a> {
+    su: &'a Setup,
+    copy: Copy<'a>,
+    pub log: Log,
+    path: PathBuf,
+    /// Our exchange, unless it is a number.
+    exchange: Option<String>,
+    wpm: f64,
+    list: Vec<Choice>,
+    running: usize,
+    next_list: f64,
+    contact: Option<Contact>,
+    typing: Option<Typing>,
+    pub note: String,
+}
+
+fn words(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+impl<'a> Session<'a> {
+    pub fn new(su: &'a Setup, path: PathBuf, exchange: Option<String>, wpm: f64) -> Result<Session<'a>> {
+        let me = su.cty.lookup(&su.mycall).with_context(|| format!("{}: country unknown", su.mycall))?.clone();
+        // What we send: a number in TTC, our zone, or what the operator says.
+        let exchange = exchange.map(|x| x.to_uppercase()).or_else(|| su.contest.guess(&me));
+        if exchange.is_none() && su.contest != Contest::Ttc {
+            bail!("say what we send after the report: --exchange (province, power)");
+        }
+        let mut log = Log::new(su.contest, me.clone());
+        if path.exists() {
+            log.load(&su.cty, &path)?;
+        }
+        let copy = Copy::new(su.contest, me, &su.cty);
+        Ok(Session { su, copy, log, path, exchange, wpm, list: Vec::new(), running: 0, next_list: 0.0, contact: None, typing: None, note: String::new() })
+    }
+
+    fn cty(&self) -> &'a Cty {
+        &self.su.cty
+    }
+
+    /// What we send in the next contact.
+    fn my_exchange(&self) -> String {
+        self.exchange.clone().unwrap_or_else(|| (self.log.qsos.len() + 1).to_string())
+    }
+
+    /// The same as it is sent: 7 as TT7.
+    fn my_code(&self) -> String {
+        match &self.exchange {
+            Some(x) => x.clone(),
+            None => format!("{:0>3}", self.my_exchange()).replace('0', "T"),
+        }
+    }
+
+    fn text(&self, say: Say) -> String {
+        let (me, x) = (&self.su.mycall, self.my_code());
+        match say {
+            Say::Nothing => String::new(),
+            Say::Call => me.clone(),
+            Say::Report => format!("5NN {x}"),
+            Say::CallReport => format!("{me} 5NN {x}"),
+            Say::Exchange => format!("{x} {x}"),
+            Say::AskExchange => "NR?".into(),
+        }
+    }
+
+    pub fn event(&mut self, e: &Event) {
+        self.copy.tick(e.t());
+        if let Event::Word(w) = e {
+            self.copy.feed(w);
+            self.word(w);
+        }
+    }
+
+    /// A word on the frequency of the contact.
+    fn word(&mut self, w: &Word) {
+        let Some(c) = &mut self.contact else { return };
+        if (w.freq_hz - c.freq_hz).abs() > SAME_HZ || !c.called {
+            return;
+        }
+        let end = w.t - w.late;
+        if end < c.until {
+            // Ours, or the end of what we have answered already.
+            if let Some((start, qso, before, say)) = &mut c.before
+                && end <= *start
+            {
+                before.push(w.text.clone());
+                let mut q = qso.clone();
+                q.over(&words(before));
+                q.sent(*say);
+                c.qso = q;
+            }
+            return;
+        }
+        // Its contact with somebody else is over: what comes now is new.
+        if matches!(w.text.as_str(), "TU" | "TEST" | "CQ" | "QRZ") {
+            let mut q = c.qso.clone();
+            let a = q.over(&words(&c.words));
+            if a.say == Say::Nothing && a.sure && q.state == State::Called {
+                (c.qso, c.words) = (q, Vec::new());
+            }
+        }
+        c.words.push(w.text.clone());
+        c.last_word = w.t;
+    }
+
+    /// Bring the list up to date, not while a station is being worked.
+    pub fn refresh(&mut self, now: f64) {
+        if self.contact.is_some() || now < self.next_list {
+            return;
+        }
+        self.next_list = now + self.su.every.max(1.0);
+        let done = self.su.contest.minutes(now).map_or(0.0, |m| m / 60.0);
+        let o = Outlook { goal_points: self.su.goal_points, goal_mults: self.su.goal_mults, done };
+        let st = self.copy.stations(now);
+        self.running = st.len();
+        self.list = rank::rank(&st, &self.log, self.cty(), &o, now);
+        self.list.truncate(9);
+    }
+
+    fn station(&self, now: f64) -> Option<Station> {
+        let c = self.contact.as_ref()?;
+        self.copy.stations(now).into_iter().find(|s| s.call == c.call && (s.freq_hz - c.freq_hz).abs() < SAME_HZ)
+    }
+
+    /// What to do now, and whether it can be done without waiting for more.
+    pub fn advice(&self, now: f64) -> Option<(Reply, Qso, bool)> {
+        let c = self.contact.as_ref()?;
+        let say = |say, sure, why| Reply { say, sure, why };
+        let mut q = c.qso.clone();
+        if !c.called {
+            let busy = self.station(now).is_some_and(|s| s.reports > 0 && now - s.phase_t < 15.0);
+            let a = if busy { say(Say::Nothing, true, "it is in a contact, wait for TU") } else { say(Say::Call, true, "call it when it listens") };
+            return Some((a, q, true));
+        }
+        if now < c.until {
+            return Some((say(Say::Nothing, true, "you are sending"), q, true));
+        }
+        if c.words.is_empty() {
+            let late = now - c.until > NO_ANSWER;
+            let a = match q.state {
+                State::Done | State::Dupe => q.over(&[]),
+                _ if !late => say(Say::Nothing, true, "listening"),
+                State::Called => say(Say::Call, true, "no answer"),
+                State::Asked => say(Say::AskExchange, false, "no answer"),
+                State::Reported => q.over(&[]),
+            };
+            return Some((a, q, true));
+        }
+        let a = q.over(&words(&c.words));
+        let ready = now - c.last_word > OVER || (a.say == Say::Report && a.sure) || q.state == State::Done;
+        Some((a, q, ready))
+    }
+
+    fn start(&mut self, s: &Station, now: f64) {
+        let Some(field) = self.cty().lookup(&s.call).and_then(|p| self.su.contest.field(&self.log.me, p)) else {
+            self.note = format!("{} does not count in this contest", s.call);
+            return;
+        };
+        let p = self.cty().lookup(&s.call);
+        let zones = p.map(|p| self.cty().zones(p)).unwrap_or_default();
+        let zones = match field {
+            Field::CqZone => zones.iter().map(|z| z.0.to_string()).collect(),
+            Field::ItuZone => zones.iter().map(|z| z.1.to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let mut qso = Qso::new(&self.su.mycall, &s.call, &self.my_exchange(), field, self.copy.exchange(&s.call)).allow(zones);
+        if field == Field::Serial {
+            qso = qso.numbers(self.copy.forecast(&s.call, now), error_rate(s.snr_db));
+        }
+        self.contact = Some(Contact { call: s.call.clone(), freq_hz: s.freq_hz, qso, words: Vec::new(), last_word: 0.0, called: false, until: 0.0, before: None });
+        self.note.clear();
+    }
+
+    /// The operator has started to send this.
+    fn sent(&mut self, say: Say, now: f64) {
+        let units = crate::serial::length(&self.text(say));
+        let Some(c) = &mut self.contact else { return };
+        if c.called {
+            let mut q = c.qso.clone();
+            if !c.words.is_empty() {
+                q.over(&words(&c.words));
+            }
+            // Closed too early, as it turns out.
+            if q.state == State::Done && say != Say::Nothing {
+                q.state = State::Reported;
+            }
+            c.before = Some((now, std::mem::replace(&mut c.qso, q), std::mem::take(&mut c.words), say));
+        }
+        if c.qso.state == State::Called && c.qso.got.is_none() {
+            c.qso.renumber(self.copy.forecast(&c.call, now));
+        }
+        c.words.clear();
+        c.qso.sent(say);
+        c.called = true;
+        c.until = now + units as f64 * 1.2 / self.wpm;
+    }
+
+    /// Log the contact. The operator asks for it.
+    fn enter(&mut self, now: f64) -> Result<()> {
+        let Some((_, q, _)) = self.advice(now) else { return Ok(()) };
+        let c = self.contact.as_ref().expect("advice needs one");
+        let Some(rcvd) = q.exchange().map(str::to_string) else {
+            self.note = "its exchange is missing: e to type it, a to ask".into();
+            return Ok(());
+        };
+        let q = log::Qso { t: now, freq_hz: c.freq_hz, call: c.call.clone(), sent: self.my_exchange(), rcvd };
+        self.note = format!("Logged: {} sent {} received {}", q.call, q.sent, q.rcvd);
+        self.log.add(self.cty(), q);
+        self.contact = None;
+        self.next_list = 0.0;
+        self.save()
+    }
+
+    fn save(&self) -> Result<()> {
+        self.log.save(&self.path, &self.su.mycall)
+    }
+
+    /// One key; false to end the program.
+    pub fn key(&mut self, k: u8, now: f64) -> Result<bool> {
+        if k == 3 {
+            return Ok(false);
+        }
+        if let Some(t) = &mut self.typing {
+            let (Typing::Exchange(s) | Typing::Call(s)) = t;
+            match k {
+                b'\r' | b'\n' => self.typed(now),
+                8 | 127 => drop(s.pop()),
+                27 => self.typing = None,
+                _ if (k.is_ascii_alphanumeric() || k == b'/') && s.len() < 12 => s.push(k.to_ascii_uppercase() as char),
+                _ => {}
+            }
+            return Ok(true);
+        }
+        if k == b'/' {
+            self.typing = Some(Typing::Call(String::new()));
+            return Ok(true);
+        }
+        if self.contact.is_none() {
+            match k {
+                b'1'..=b'9' => {
+                    if let Some(c) = self.list.get((k - b'1') as usize) {
+                        let s = c.station.clone();
+                        self.start(&s, now);
+                    }
+                }
+                b'u' => {
+                    if let Some(q) = self.log.undo(self.cty()) {
+                        self.note = format!("Removed from the log: {} {}", q.call, q.rcvd);
+                        self.next_list = 0.0;
+                        self.save()?;
+                    }
+                }
+                _ => {}
+            }
+            return Ok(true);
+        }
+        match k {
+            b'\r' | b'\n' | b' ' => {
+                if let Some((a, q, _)) = self.advice(now) {
+                    match a.say {
+                        // Space only ever says "sent".
+                        _ if q.state == State::Done && k != b' ' => self.enter(now)?,
+                        Say::Nothing => {}
+                        say => self.sent(say, now),
+                    }
+                }
+            }
+            b'c' => self.sent(Say::Call, now),
+            b'r' => self.sent(Say::Report, now),
+            b'b' => self.sent(Say::CallReport, now),
+            b'n' => self.sent(Say::Exchange, now),
+            b'a' => self.sent(Say::AskExchange, now),
+            b'l' => self.enter(now)?,
+            b'e' => self.typing = Some(Typing::Exchange(String::new())),
+            b'x' | 27 => {
+                self.contact = None;
+                self.next_list = 0.0;
+                self.note = "Left without a log entry".into();
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn typed(&mut self, now: f64) {
+        match self.typing.take() {
+            Some(Typing::Exchange(s)) => {
+                let Some(c) = &mut self.contact else { return };
+                let done = c.qso.type_exchange(&s);
+                // The words before must not change it any more.
+                if done {
+                    c.before = None;
+                    self.note = format!("Its exchange: {s}");
+                } else {
+                    self.note = format!("{s:?} cannot be its exchange");
+                }
+            }
+            Some(Typing::Call(s)) => match self.copy.stations(now).iter().find(|x| x.call == s) {
+                Some(x) => {
+                    if self.log.is_dupe(now, x.freq_hz, &s) {
+                        self.contact = None;
+                        self.note = format!("{s} is in the log already");
+                    } else {
+                        self.start(x, now);
+                    }
+                }
+                None => self.note = format!("{s} is not heard now"),
+            },
+            None => {}
+        }
+    }
+
+    pub fn screen(&self, now: f64) -> Result<String> {
+        let mut out: Vec<u8> = Vec::new();
+        writeln!(out, "{} UTC   {}   next: {}   {} stations", log::utc_hms(now), self.log.summary(), self.my_code(), self.running)?;
+        writeln!(out)?;
+        if let Some((a, q, ready)) = self.advice(now) {
+            let c = self.contact.as_ref().expect("advice needs one");
+            writeln!(out, "  {}   {:.2} kHz", c.call, c.freq_hz / 1e3)?;
+            let from = c.words.len().saturating_sub(12);
+            writeln!(out, "  heard:     {}", c.words[from..].join(" "))?;
+            let x = match (q.exchange(), q.certainty()) {
+                (Some(x), Some(p)) => format!("{x}  ({:.0}%)", 100.0 * p),
+                (Some(x), None) => x.to_string(),
+                (None, _) => format!("?  (expected {})", self.copy.expects(&c.call, now).unwrap_or("?".into())),
+            };
+            writeln!(out, "  exchange:  {x}")?;
+            writeln!(out)?;
+            let what = match a.say {
+                _ if !ready => "...".into(),
+                Say::Nothing if q.state == State::Done => "Enter to log".into(),
+                Say::Nothing => "wait".into(),
+                say => format!("SEND  {}{}", self.text(say), if a.sure { "" } else { "  ???" }),
+            };
+            writeln!(out, "  >>> {what}")?;
+            writeln!(out, "      {}", if ready { a.why } else { "still sending" })?;
+            writeln!(out)?;
+            if q.state == State::Done {
+                writeln!(out, "  Enter log it   Space proposed text sent")?;
+            } else {
+                writeln!(out, "  Enter (as you start sending) proposed text sent   l log it")?;
+            }
+            writeln!(out, "  sent instead: c call   r report   b call+report   n number   a NR?")?;
+            writeln!(out, "  e type its exchange   x leave it")?;
+        } else {
+            for (i, c) in self.list.iter().enumerate() {
+                write!(out, "{:2}", i + 1)?;
+                crate::report::table(std::slice::from_ref(c), &self.copy, now, &mut out)?;
+            }
+            writeln!(out)?;
+            writeln!(out, "  1-9 work a station   / type a call   u take back the last log entry   Ctrl-C end")?;
+        }
+        writeln!(out)?;
+        match &self.typing {
+            Some(Typing::Exchange(s)) => writeln!(out, "  exchange: {s}_   (Enter, Esc)")?,
+            Some(Typing::Call(s)) => writeln!(out, "  call: {s}_   (Enter, Esc)")?,
+            None => writeln!(out, "  {}", self.note)?,
+        }
+        Ok(String::from_utf8(out)?)
+    }
+}
+
+/// Where the log goes unless told otherwise: on with the one of the last two
+/// days, or a new one.
+pub fn log_path(contest: Contest, now: f64) -> Result<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME").context("no HOME: say --log")?).join(".local/share/contest-companion");
+    std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+    let name = format!("{contest:?}").to_lowercase();
+    Ok(recent(&dir, &name).unwrap_or_else(|| dir.join(format!("{name}-{}.jsonl", log::utc(now).0))))
+}
+
+fn recent(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with(&format!("{name}-")) && f.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+        .filter(|f| f.0.elapsed().is_ok_and(|e| e < Duration::from_secs(48 * 3600)))
+        .max()
+        .map(|f| f.1)
+}
+
+/// Keys one by one, without Enter; as it was before when dropped.
+struct RawKeys(String);
+
+impl RawKeys {
+    fn new() -> Result<RawKeys> {
+        let old = stty(&["-g"])?;
+        let keep = RawKeys(old.trim().to_string());
+        stty(&["-icanon", "-echo", "-isig", "min", "1"])?;
+        print!("\x1b[?1049h\x1b[?25l");
+        Ok(keep)
+    }
+}
+
+impl Drop for RawKeys {
+    fn drop(&mut self) {
+        print!("\x1b[?25h\x1b[?1049l");
+        let _ = std::io::stdout().flush();
+        let _ = stty(&[&self.0]);
+    }
+}
+
+fn stty(args: &[&str]) -> Result<String> {
+    let o = std::process::Command::new("stty").args(args).stdin(std::process::Stdio::inherit()).output().context("stty")?;
+    if !o.status.success() {
+        bail!("stty: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    Ok(String::from_utf8(o.stdout)?)
+}
+
+enum In {
+    Feed(Event),
+    Note(String),
+    Key(u8),
+}
+
+fn listen(addr: String, tx: mpsc::Sender<In>) {
+    loop {
+        let note = match crate::feed::connect(&addr) {
+            Ok(events) => {
+                let _ = tx.send(In::Note(format!("{addr}: connected")));
+                for e in events.map_while(Result::ok) {
+                    if tx.send(In::Feed(e)).is_err() {
+                        return;
+                    }
+                }
+                format!("{addr}: connection lost, trying again")
+            }
+            Err(e) => format!("{e:#}, trying again"),
+        };
+        if tx.send(In::Note(note)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// On a terminal: the screen and the keys. Else only the list, now and then.
+pub fn run(addr: &str, mut s: Session) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let feed = tx.clone();
+    let addr = addr.to_string();
+    std::thread::spawn(move || listen(addr, feed));
+    let full = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let _raw = if full { Some(RawKeys::new()?) } else { None };
+    if full {
+        std::thread::spawn(move || {
+            let mut b = [0; 32];
+            while let Ok(n @ 1..) = std::io::stdin().read(&mut b) {
+                // Arrows and the like start with Esc too.
+                if n > 1 && b[0] == 27 {
+                    continue;
+                }
+                for &k in &b[..n] {
+                    if tx.send(In::Key(k)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    } else {
+        drop(tx);
+    }
+    // The skimmer's clock, going on between its lines.
+    let mut clock: Option<(f64, Instant)> = None;
+    let mut drawn = Instant::now();
+    let mut next = 0.0;
+    loop {
+        let mut touched = false;
+        let got = rx.recv_timeout(Duration::from_millis(200));
+        let now = clock.map_or(0.0, |(t, i)| t + i.elapsed().as_secs_f64());
+        match got {
+            Ok(In::Feed(e)) => {
+                clock = Some((e.t(), Instant::now()));
+                s.event(&e);
+            }
+            Ok(In::Note(n)) if full => s.note = n,
+            Ok(In::Note(n)) => eprintln!("{n}"),
+            Ok(In::Key(k)) => {
+                touched = true;
+                if !s.key(k, now)? {
+                    return Ok(());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        let now = clock.map_or(0.0, |(t, i)| t + i.elapsed().as_secs_f64());
+        if full {
+            if touched || drawn.elapsed() > Duration::from_millis(200) {
+                drawn = Instant::now();
+                s.refresh(now);
+                let text = s.screen(now)?.replace('\n', "\x1b[K\r\n");
+                print!("\x1b[H{text}\x1b[J");
+                std::io::stdout().flush()?;
+            }
+        } else if s.su.every > 0.0 && clock.is_some() && now >= next {
+            next = now + s.su.every;
+            s.next_list = 0.0;
+            s.refresh(now);
+            println!("--- {} UTC, {} stations running", log::utc_hms(now), s.running);
+            crate::report::table(&s.list, &s.copy, now, &mut std::io::stdout().lock())?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cty::SAMPLE;
+
+    const T0: f64 = 86400.0 * 20_000.0 + 19.75 * 3600.0; // 1945 UTC
+
+    struct Air<'a> {
+        s: Session<'a>,
+        t: f64,
+    }
+
+    impl Air<'_> {
+        fn hear(&mut self, text: &str) {
+            for w in text.split(' ') {
+                self.t += 0.8;
+                self.s.event(&Event::Word(Word { t: self.t, channel: 1, freq_hz: 7_020e3, snr_db: 30.0, conf: 1.0, text: w.into(), late: 0.5 }));
+            }
+        }
+        fn wait(&mut self, dt: f64) {
+            self.t += dt;
+            self.s.event(&Event::Time(self.t));
+            self.s.refresh(self.t);
+        }
+        fn key(&mut self, k: u8) {
+            assert!(self.s.key(k, self.t).unwrap());
+        }
+        fn say(&self) -> (Say, bool) {
+            let (a, _, ready) = self.s.advice(self.t).unwrap();
+            (a.say, ready)
+        }
+    }
+
+    fn setup() -> Setup {
+        Setup { contest: Contest::Ttc, cty: Cty::parse(SAMPLE), mycall: "SQ5TK".into(), goal_points: 100.0, goal_mults: 30.0, every: 1.0 }
+    }
+
+    fn with(name: &str, f: impl FnOnce(&mut Air)) {
+        let su = setup();
+        let p = std::env::temp_dir().join(format!("cc-live-{name}-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut a = Air { s: Session::new(&su, p.clone(), None, 30.0).unwrap(), t: T0 };
+        a.hear("TEST DL1A DL1A TEST DL1A DL1A SP4Z 5NN T45 5NN T12 TU DL1A TEST");
+        a.wait(2.0);
+        assert_eq!(a.s.list[0].station.call, "DL1A");
+        f(&mut a);
+        for x in ["jsonl", "cbr"] {
+            let _ = std::fs::remove_file(p.with_extension(x));
+        }
+    }
+
+    #[test]
+    fn a_contact_from_the_list_to_the_log() {
+        with("plain", |a| {
+            a.key(b'1');
+            assert_eq!(a.say(), (Say::Call, true));
+            a.key(b'\r');
+            assert_eq!(a.say().0, Say::Nothing); // sending
+            a.wait(3.0);
+            a.hear("SQ5TK");
+            assert!(!a.say().1); // more may follow
+            a.hear("5NN T46");
+            assert_eq!(a.say(), (Say::Report, true));
+            assert!(a.s.screen(a.t).unwrap().contains("SEND  5NN TT1"));
+            a.key(b'\r');
+            a.wait(4.0);
+            a.hear("TU DL1A");
+            assert!(a.s.screen(a.t).unwrap().contains("Enter to log"));
+            assert!(a.s.log.qsos.is_empty()); // only when the operator says so
+            a.key(b'\r');
+            let q = &a.s.log.qsos[0];
+            assert_eq!((q.call.as_str(), q.sent.as_str(), q.rcvd.as_str()), ("DL1A", "1", "46"));
+            a.wait(2.0);
+            assert!(a.s.list.is_empty() && a.s.path.exists());
+            a.key(b'u');
+            assert!(a.s.log.qsos.is_empty());
+        });
+    }
+
+    #[test]
+    fn the_operator_is_faster_than_the_decoder() {
+        with("fast", |a| {
+            a.key(b'1');
+            a.key(b'\r');
+            a.wait(3.0);
+            a.hear("SQ5TK 5NN");
+            // The number has been sent, but not handed out yet.
+            a.t += 0.6;
+            a.key(b'r');
+            let c = |a: &Air| a.s.contact.as_ref().unwrap().qso.got.clone();
+            assert_eq!(c(a), None);
+            let w = Word { t: a.t + 0.5, channel: 1, freq_hz: 7_020e3, snr_db: 30.0, conf: 1.0, text: "T46".into(), late: 0.9 };
+            a.s.event(&Event::Word(w));
+            assert_eq!(c(a).as_deref(), Some("46"));
+            // Our own signal is not the station's.
+            a.t += 1.0;
+            a.hear("5NN");
+            assert!(a.s.contact.as_ref().unwrap().words.is_empty());
+        });
+    }
+
+    #[test]
+    fn another_station_goes_first() {
+        with("other", |a| {
+            a.key(b'1');
+            a.key(b'\r');
+            a.wait(3.0);
+            a.hear("SP4Z 5NN T46");
+            a.wait(1.5);
+            assert_eq!(a.say(), (Say::Nothing, true));
+            a.hear("TU DL1A");
+            a.wait(1.5);
+            assert_eq!(a.say(), (Say::Call, true));
+            a.key(b'\r');
+            a.wait(3.0);
+            a.hear("SQ5?");
+            a.wait(1.5);
+            assert_eq!(a.say(), (Say::Call, true));
+            a.key(b'\r');
+            a.wait(3.0);
+            a.hear("SQ5TK 5NN T47");
+            a.key(b'\r');
+            a.wait(4.0);
+            a.hear("TU");
+            a.key(b'l');
+            assert_eq!(a.s.log.qsos[0].rcvd, "47");
+        });
+    }
+
+    #[test]
+    fn typing_the_exchange_and_leaving() {
+        with("type", |a| {
+            a.key(b'1');
+            a.key(b'l');
+            assert!(a.s.log.qsos.is_empty()); // nothing received yet
+            for k in b"e5\x7f49\r" {
+                a.key(*k);
+            }
+            a.key(b'l');
+            assert_eq!(a.s.log.qsos[0].rcvd, "49");
+            for k in b"/dl1a\r" {
+                a.key(*k);
+            }
+            assert!(a.s.contact.is_none() && a.s.note.contains("already"));
+        });
+    }
+}

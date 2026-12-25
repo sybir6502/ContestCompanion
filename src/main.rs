@@ -6,6 +6,7 @@ mod copy;
 mod cty;
 mod drill;
 mod feed;
+mod live;
 mod log;
 mod qso;
 mod rank;
@@ -33,6 +34,15 @@ enum Cmd {
         /// Where the skimmer serves its words (skimmer decode --words-port)
         #[arg(long, default_value = "127.0.0.1:7373")]
         skimmer: String,
+        /// Log to continue or begin (default: ~/.local/share/contest-companion, going on with one of the last two days)
+        #[arg(long, value_name = "PATH")]
+        log: Option<PathBuf>,
+        /// What we send after the report, where it is neither a number nor our zone
+        #[arg(long)]
+        exchange: Option<String>,
+        /// Our speed: how long the program takes what it hears for our own signal
+        #[arg(long, default_value_t = 28.0)]
+        wpm: f64,
         #[command(flatten)]
         common: Common,
     },
@@ -154,42 +164,14 @@ impl Common {
     }
 }
 
-fn live(addr: &str, su: &report::Setup) -> Result<()> {
-    let me = su.cty.lookup(&su.mycall).with_context(|| format!("{}: country unknown", su.mycall))?.clone();
-    let mut copy = copy::Copy::new(su.contest, me.clone(), &su.cty);
-    // Contacts cannot be entered yet: every station is taken as not worked.
-    let log = log::Log::new(su.contest, me);
-    let o = rank::Outlook { goal_points: su.goal_points, goal_mults: su.goal_mults, done: 0.0 };
-    let mut next = 0.0;
-    loop {
-        match feed::connect(addr) {
-            Ok(events) => {
-                eprintln!("{addr}: connected");
-                for e in events {
-                    let Ok(e) = e else { break };
-                    copy.tick(e.t());
-                    if let feed::Event::Word(w) = &e {
-                        copy.feed(w);
-                    }
-                    if su.every > 0.0 && e.t() >= next {
-                        next = e.t() + su.every;
-                        let st = copy.stations(e.t());
-                        let mut out = std::io::stdout().lock();
-                        writeln!(out, "--- {} UTC, {} stations running", log::utc_hms(e.t()), st.len())?;
-                        report::table(&rank::rank(&st, &log, &su.cty, &o, e.t()), &copy, e.t(), &mut out)?;
-                    }
-                }
-                eprintln!("{addr}: connection lost, trying again");
-            }
-            Err(e) => eprintln!("{e:#}, trying again"),
-        }
-        std::thread::sleep(std::time::Duration::from_secs(3));
-    }
-}
-
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Live { skimmer, common } => live(&skimmer, &common.setup()?),
+        Cmd::Live { skimmer, log, exchange, wpm, common } => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
+            let su = common.setup()?;
+            let path = log.map_or_else(|| live::log_path(su.contest, now), Ok)?;
+            live::run(&skimmer, live::Session::new(&su, path, exchange, wpm.clamp(5.0, 60.0))?)
+        }
         Cmd::Report { file, readings, hours, common } => {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
             report::report(feed::file(&file)?, &common.setup()?, readings, hours, &mut out)?;

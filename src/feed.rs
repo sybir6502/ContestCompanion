@@ -19,6 +19,8 @@ pub struct Word {
     /// Confidence of the least certain character.
     pub conf: f32,
     pub text: String,
+    /// How long after its end it was handed out [s].
+    pub late: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,13 +51,15 @@ struct Line {
     #[serde(default)]
     conf: Option<f32>,
     #[serde(default)]
+    late: Option<f64>,
+    #[serde(default)]
     word: Option<String>,
 }
 
 pub fn parse(line: &str) -> Result<Event> {
     let l: Line = serde_json::from_str(line).with_context(|| format!("not a line of skimmer words: {line:?}"))?;
     Ok(match l.word {
-        Some(text) => Event::Word(Word { t: l.t, channel: l.ch, freq_hz: l.hz, snr_db: l.snr, conf: l.conf.unwrap_or(1.0), text }),
+        Some(text) => Event::Word(Word { t: l.t, channel: l.ch, freq_hz: l.hz, snr_db: l.snr, conf: l.conf.unwrap_or(1.0), text, late: l.late.unwrap_or(1.0) }),
         None => Event::Time(l.t),
     })
 }

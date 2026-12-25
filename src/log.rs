@@ -2,9 +2,11 @@
 
 use crate::cty::{Cty, Place};
 use crate::rules::{BANDS, Contest, band};
+use anyhow::{Context, Result};
 use std::collections::HashSet;
+use std::path::Path;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Qso {
     pub t: f64,
     pub freq_hz: f64,
@@ -61,6 +63,39 @@ impl Log {
             }
         }
         self.qsos.push(q);
+    }
+
+    /// Take back the last contact.
+    pub fn undo(&mut self, cty: &Cty) -> Option<Qso> {
+        let mut all = std::mem::take(&mut self.qsos);
+        let last = all.pop();
+        *self = Log::new(self.contest, self.me.clone());
+        all.into_iter().for_each(|q| self.add(cty, q));
+        last
+    }
+
+    /// Contacts saved before, one JSON object per line.
+    pub fn load(&mut self, cty: &Cty, path: &Path) -> Result<()> {
+        for l in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
+            self.add(cty, serde_json::from_str(l).with_context(|| format!("{}: {l}", path.display()))?);
+        }
+        Ok(())
+    }
+
+    /// Save all of it, and the same as Cabrillo next to it. The old file
+    /// stays whole until the new one is.
+    pub fn save(&self, path: &Path, mycall: &str) -> Result<()> {
+        let mut s = String::new();
+        for q in &self.qsos {
+            s += &serde_json::to_string(q)?;
+            s.push('\n');
+        }
+        for (p, text) in [(path.to_path_buf(), s), (path.with_extension("cbr"), self.cabrillo(mycall, ""))] {
+            let new = p.with_extension("new");
+            std::fs::write(&new, text).with_context(|| new.display().to_string())?;
+            std::fs::rename(&new, &p)?;
+        }
+        Ok(())
     }
 
     pub fn mult_count(&self) -> u32 {
@@ -157,6 +192,26 @@ mod tests {
         assert_eq!((l.points, l.mult_count(), l.score()), (5, 6, 30));
         let cab = l.cabrillo("SQ5TK", "");
         assert!(cab.contains("QSO:  7021 CW 2026-12-19 1401 SQ5TK         599 15     JA1A          599 25"), "{cab}");
+    }
+
+    #[test]
+    fn saves_and_takes_back() {
+        let c = Cty::parse(SAMPLE);
+        let new = || Log::new(Contest::Ttc, c.lookup("SQ5TK").unwrap().clone());
+        let mut l = new();
+        for (call, n) in [("DL1A", "1"), ("SP4Z", "2")] {
+            l.add(&c, Qso { t: 1_798_572_600.0, freq_hz: 7_020e3, call: call.into(), sent: n.into(), rcvd: "7".into() });
+        }
+        assert_eq!(l.undo(&c).unwrap().call, "SP4Z");
+        assert_eq!((l.qsos.len(), l.points, l.mult_count()), (1, 1, 1));
+        let p = std::env::temp_dir().join(format!("contest-companion-{}.jsonl", std::process::id()));
+        l.save(&p, "SQ5TK").unwrap();
+        let mut m = new();
+        m.load(&c, &p).unwrap();
+        assert!(std::fs::read_to_string(p.with_extension("cbr")).unwrap().contains("DL1A"));
+        std::fs::remove_file(p.with_extension("cbr")).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert!(m.is_dupe(1_798_572_600.0, 7_020e3, "DL1A") && m.score() == 1);
     }
 
     #[test]

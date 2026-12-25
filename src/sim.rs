@@ -599,7 +599,7 @@ mod tests {
         let mut v = Vec::new();
         for k in 0..40 {
             let mut say = |dt: f64, text: &str| {
-                v.push(Word { t: 1000.0 + 20.0 * k as f64 + dt, channel: 1, freq_hz: 7_020e3, snr_db: 25.0, conf: 1.0, text: text.into() })
+                v.push(Word { t: 1000.0 + 20.0 * k as f64 + dt, channel: 1, freq_hz: 7_020e3, snr_db: 25.0, conf: 1.0, text: text.into(), late: 1.0 })
             };
             say(0.0, "TEST");
             say(1.0, "DL1A");

@@ -10,7 +10,7 @@ Program podpowiada, kogo zawołać, żeby wynik był jak najwyższy, a operator
 wybiera i zaczyna każdą łączność. CQ WW 2026 (IX.12) i 9A DX wprost zakazują
 robotów: człowiek sam zmienia częstotliwość, woła i loguje. ARRL wymaga, żeby
 łączność zaczynali bezpośrednio obaj operatorzy. Regulamin TTC o automatach nie
-mówi. **Program na razie nic nie nadaje i nie ma jeszcze wpisywania łączności.**
+mówi. **Program nic nie nadaje.**
 
 Kod powstał w repozytorium skimmera (gałąź `contest`), wydzielony 2026-12-25.
 Po podziale te same nagrania dają te same liczby.
@@ -99,7 +99,7 @@ contest-companion simulate calosc2.jsonl --rbn rbn40.txt --contest ninea --mycal
 
 `qso.rs` mówi po każdym nadaniu stacji, co wysłać (znak, raport, znak z raportem,
 sam numer, prośba o numer, nic) i czy to pewne. Niepewne to tylko podpowiedź dla
-operatora. Nic nie nadaje i nie jest jeszcze podłączone do `live`.
+operatora. Nic nie nadaje.
 
 * `SQ5?`, `TK?`, `TK`, `5TK`, `?`, `AGN`: znak. Jedna litera: tylko podpowiedź.
 * `NR?`, `AGN`, `?`, `28?`, `27?` po naszym raporcie: numer. `CL?`, `SQ5T?`: znak.
@@ -157,6 +157,22 @@ Tabela w `live` pokazuje przewidywany numer jako `exch ~47`.
 * Symulator i model mają podobne założenia, więc wynik jest raczej zbyt dobry.
   Na prawdziwych numerach sprawdzi to dopiero TTC.
 
+## Praca na żywo (`live.rs`)
+
+Lista stacji, wybór klawiszem 1-9, potem podpowiedź, co nadać. Operator nadaje swoim
+kluczem i naciska Enter, gdy zaczyna. Klawisze są w README. Łączność wpisuje do logu
+tylko operator; log i Cabrillo zapisują się po każdej łączności.
+
+* Podpowiedź liczy się od nowa po każdym słowie. Pokazuje się po 1 s ciszy, a od razu,
+  gdy stacja nadała nasz znak, raport i pewną wymianę.
+* Słowa, które dekoder odda po naciśnięciu Enter, a które skończyły się wcześniej,
+  dopisywane są do poprzedniej odpowiedzi. Słowa z czasu naszego nadawania (`--wpm`)
+  są pomijane.
+* Gdy stacja robi łączność z kimś innym, program czeka na `TU`, `TEST` albo `CQ`.
+* Sprawdzone testami i próbą na terminalu ze słowami z nagrania. **Z prawdziwą
+  łącznością jeszcze nie:** opóźnienie (ok. 1,5 s dekoder + 1 s ciszy) może być za duże.
+* Nagłówek Cabrillo jest uproszczony, przed wysłaniem logu trzeba go przejrzeć.
+
 Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 `cale64.cs16` to całe nagranie zawężone do 64 kHz, `calosc2.jsonl` słowa z niego,
 `w*.jsonl` słowa sprzed poprawki, `rbn40.txt`).
@@ -168,9 +184,8 @@ Dane do pomiarów leżą poza repo (`~/skimmer-nagrania/zawody/` na laptopie:
 2. **TTC 2026-12-29** (nagranie 80 i 40 m w Siedlcach): sprawdzian odczytu
    numerów kolejnych; wzorcem są jawne logi ze spcwc.pl.
 3. Próg pewności numeru (90%) i założenia z `serial.rs` dopasować po TTC.
-4. **Podłączyć `qso.rs` do `live`:** podpowiedź na ekranie, operator wysyła klawiszem.
+4. **Próba `live` z operatorem** w prawdziwych zawodach albo na sucho.
 5. **Opóźnienie:** odpowiedź trzeba nadać w ok. 1 s, słowa przychodzą po 1,5 s.
-6. Wpisywanie łączności i zapis logu (Cabrillo jest, nazwa zawodów 9A
-   w nagłówku niesprawdzona; ADIF brak).
+6. Nagłówek Cabrillo według regulaminów (nazwa zawodów 9A niesprawdzona), ADIF.
 7. Szansa dowołania się (`rank.rs`) jest założona: dopasować do prawdziwych łączności.
 8. Na końcu radio: strojenie i kluczowanie.

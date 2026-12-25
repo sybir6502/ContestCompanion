@@ -39,6 +39,19 @@ fn elements(words: &[&str]) -> Vec<u8> {
     words.iter().map(|w| word(w)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").into_bytes()
 }
 
+/// How long it takes to send, in dots.
+pub fn length(text: &str) -> usize {
+    let e = elements(&text.split(' ').collect::<Vec<_>>());
+    // A gap inside a character follows every element; between characters it
+    // is two dots longer, between words six.
+    e.iter().map(|c| match c {
+        b'.' => 2,
+        b'-' => 4,
+        b'|' => 2,
+        _ => 6,
+    }).sum()
+}
+
 /// The ways to send a number, with their shares: zeros in front or not, and
 /// cut digits.
 fn forms(n: u32, pad: bool) -> Vec<(String, f64)> {
@@ -283,6 +296,11 @@ mod tests {
         }
         f.pass(now - last.unwrap());
         f
+    }
+
+    #[test]
+    fn length_in_dots() {
+        assert_eq!(length("PARIS PARIS"), 94); // 50 and 43, and the gap after the last dot
     }
 
     #[test]
